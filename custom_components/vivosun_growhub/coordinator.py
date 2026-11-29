@@ -2646,12 +2646,16 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         raw_timestamp = leaf.get("timestamp") if isinstance(leaf, dict) else None
         timestamp = raw_timestamp if type(raw_timestamp) is int and raw_timestamp >= 0 else None
         incoming = _ReportedFieldProvenance(version=version, timestamp=timestamp)
-        if not _reported_field_is_fresh(self._spectrum_report_provenance.get(device_id), incoming, topic):
+        previous = self._spectrum_report_provenance.get(device_id)
+        if not _reported_field_is_fresh(previous, incoming, topic):
             return
         self._confirmed_spectrum[device_id] = (
             raw_value if type(raw_value) is int and raw_value != SENSOR_UNAVAILABLE_SENTINEL else None
         )
-        self._spectrum_report_provenance[device_id] = incoming
+        self._spectrum_report_provenance[device_id] = _ReportedFieldProvenance(
+            version=version,
+            timestamp=timestamp if timestamp is not None else previous.timestamp if previous else None,
+        )
 
     def _record_reported_manual_facts(
         self, device_id: str, document: dict[str, object], reported: dict[str, object] | None, topic: str,

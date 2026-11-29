@@ -29,11 +29,20 @@ def _live_spectrum(hass: HomeAssistant) -> tuple[VivosunCoordinator, VivosunSpec
     return coordinator, VivosunSpectrumSelect(coordinator, "box")
 
 
-async def _report(coordinator: VivosunCoordinator, suffix: str, version: int, light: dict[str, object]) -> None:
+async def _report(
+    coordinator: VivosunCoordinator,
+    suffix: str,
+    version: int,
+    light: dict[str, object],
+    *,
+    spec_timestamp: int | None = None,
+) -> None:
     state = {"reported": {"light": light}}
     document: dict[str, object] = {"state": state, "version": version}
+    if spec_timestamp is not None:
+        document["metadata"] = {"reported": {"light": {"spec": {"timestamp": spec_timestamp}}}}
     if suffix == "update/documents":
-        document = {"current": {"state": state, "version": version}}
+        document = {"current": document}
     await coordinator._handle_mqtt_publish(
         f"$aws/things/thing/shadow/{suffix}", json.dumps(document).encode(), 1
     )
@@ -120,6 +129,18 @@ async def test_missing_or_stale_field_metadata_does_not_promote_old_get(hass: Ho
     with pytest.raises(ServiceValidationError):
         await spectrum.async_select_option("Seedling")
     coordinator.async_publish_shadow_update.assert_not_awaited()
+
+
+async def test_missing_spectrum_timestamp_does_not_erase_freshness(hass: HomeAssistant) -> None:
+    coordinator, spectrum = _live_spectrum(hass)
+    await _report(coordinator, "update/accepted", 100, {"spec": 50}, spec_timestamp=1000)
+    assert spectrum.current_option == "Vegetative"
+    await _report(coordinator, "update/documents", 101, {"spec": 100})
+    assert spectrum.current_option == "Bloom"
+    await _report(coordinator, "get/accepted", 102, {"spec": 20}, spec_timestamp=900)
+    assert spectrum.current_option == "Bloom"
+    await _report(coordinator, "get/accepted", 103, {"spec": 20}, spec_timestamp=1100)
+    assert spectrum.current_option == "Seedling"
 
 
 async def test_spectrum_write_fails_if_device_disconnected(hass: HomeAssistant) -> None:
