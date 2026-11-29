@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Literal
 
 from homeassistant.exceptions import ServiceValidationError
 
-from .const import DFAN_AUTO_MODE, MODE_CYCLE, MODE_MANUAL
+from .const import DFAN_AUTO_MODE, MODE_AUTO, MODE_CYCLE, MODE_MANUAL
 from .devices import MODEL_E25, MODEL_E42, MODEL_E42A, MODEL_E42AP, MODEL_VGROW, MODEL_X42
 
 if TYPE_CHECKING:
@@ -19,6 +19,7 @@ Control = Literal["light", "cFan", "dFan"]
 
 _PROGRAM_MODELS = frozenset({MODEL_E42, MODEL_E25, MODEL_E42A, MODEL_E42AP, MODEL_VGROW, MODEL_X42})
 _MANUAL_CYCLE = {"manual": MODE_MANUAL, "cycle": MODE_CYCLE}
+_DUCT_LEGACY = {"manual": MODE_MANUAL, "auto": MODE_AUTO}
 _DUCT_PROGRAM = {"manual": MODE_MANUAL, "auto": DFAN_AUTO_MODE, "cycle": MODE_CYCLE}
 
 # VSCTL002 Port1 metadata: one selected accessory may expose two terminals.
@@ -51,6 +52,8 @@ def control_is_selected(coordinator: VivosunCoordinator, device_id: str, control
 def controller_modes(device: DeviceInfo | None, control: Control) -> Mapping[str, int]:
     if device is None or device.device_type != "controller" or device.model_token not in _PROGRAM_MODELS:
         return {}
+    if control == "dFan" and device.model_token == MODEL_E42:
+        return _DUCT_LEGACY
     return _DUCT_PROGRAM if control == "dFan" else _MANUAL_CYCLE
 
 
@@ -79,5 +82,9 @@ def require_selected_control(coordinator: VivosunCoordinator, device_id: str, co
 
 def require_normal_preset(coordinator: VivosunCoordinator, device_id: str) -> None:
     device = coordinator.get_device(device_id)
-    if device is not None and device.model_token == MODEL_X42 and coordinator.x42_ai_active(device_id) is True:
-        raise ServiceValidationError("Turn off AI mode in the Vivosun app before selecting a normal preset")
+    if device is not None and device.model_token == MODEL_X42:
+        active = coordinator.x42_ai_active(device_id)
+        if active is True:
+            raise ServiceValidationError("Turn off AI mode before selecting a normal preset")
+        if active is None:
+            raise ServiceValidationError("AI mode must be confirmed off before selecting a normal preset")

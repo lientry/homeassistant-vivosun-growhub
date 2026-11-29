@@ -144,7 +144,9 @@ class _VivosunFanBase(CoordinatorEntity[VivosunCoordinator], FanEntity):  # type
             raise ValueError("Cycle selects a saved program without a manual speed")
 
         if requested_preset is not None:
-            if requested_preset in selected_modes(self.coordinator, self._device_id, self._manual_channel):
+            if (requested_preset != "manual" or requested_percentage is not None) and (
+                requested_preset in selected_modes(self.coordinator, self._device_id, self._manual_channel)
+            ):
                 require_normal_preset(self.coordinator, self._device_id)
             if requested_percentage is None and requested_preset != "manual":
                 await self.async_set_preset_mode(requested_preset)

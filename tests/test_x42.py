@@ -55,9 +55,11 @@ async def test_x42_discovery_and_presets_remain_visible_with_ai(
             with pytest.raises(ServiceValidationError, match="Turn off AI mode"):
                 await action
         assert not mqtt.published
+        await duct.async_turn_on(preset_mode="manual")
         await duct.async_set_percentage(40)
         await light.async_turn_off()
         assert [payload["state"] for _, payload in mqtt.published] == [
+            {"desired": {"dFan": {"mode": 0, "manu": {"lv": 30}}}},
             {"desired": {"dFan": {"mode": 0, "manu": {"lv": 50}}}},
             {"desired": {"light": {"mode": 0, "manu": {"lv": 0}}}},
         ]
@@ -130,8 +132,9 @@ async def test_x42_invalid_ai_state_is_unknown_not_off(hass: HomeAssistant, inva
             "version": 102, "state": {"reported": {"aiMode": invalid}},
         })
         assert ai.is_on is None and duct.preset_mode is None
-        await duct.async_set_preset_mode("auto")
-        assert mqtt.published[-1][1]["state"] == {"desired": {"dFan": {"mode": 2}}}
+        with pytest.raises(ServiceValidationError, match="AI mode must be confirmed off"):
+            await duct.async_set_preset_mode("auto")
+        assert not mqtt.published
         await _receive(coordinator, "thing-0", "get/accepted", {
             "version": 101, "state": {"reported": {"aiMode": 0}},
         })
@@ -176,5 +179,34 @@ async def test_x42_ai_state_recovery_requires_current_report(hass: HomeAssistant
             "version": 104, "state": {"reported": {"connected": 0}},
         })
         assert ai.is_on is None
+    finally:
+        await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize("newer_snapshot", [False, True])
+async def test_x42_ai_transition_ordered_by_leaf_evidence(hass: HomeAssistant, newer_snapshot: bool) -> None:
+    coordinator, mqtt, _ = _setup(hass, model="VSCTLX42")
+    duct = VivosunDuctFanEntity(coordinator, "light-0")
+    try:
+        await _receive(coordinator, "thing-0", "get/accepted", {
+            "version": 100, "state": {"reported": {"aiMode": 0, "dFan": {"mode": 0}}},
+        })
+        if newer_snapshot:
+            await _receive(coordinator, "thing-0", "update/documents", {
+                "previous": {"version": 101, "state": {"reported": {"aiMode": 0}}},
+                "current": {"version": 102, "state": {"reported": {"aiMode": 0}}},
+            })
+        else:
+            await _receive(coordinator, "thing-0", "update/accepted", {
+                "version": 102, "state": {"reported": {"algo": {"target": {"policy": 1}}}},
+            })
+        await _receive(coordinator, "thing-0", "update/accepted", {
+            "version": 101, "state": {"reported": {"aiMode": 1}},
+        })
+        assert coordinator.x42_ai_active("light-0") is not newer_snapshot
+        if not newer_snapshot:
+            with pytest.raises(ServiceValidationError, match="Turn off AI mode"):
+                await duct.async_set_preset_mode("auto")
+            assert not mqtt.published
     finally:
         await coordinator.async_shutdown()

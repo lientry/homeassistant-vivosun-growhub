@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from .devices import MODEL_A10, MODEL_A22
+from .devices import MODEL_A10, MODEL_A22, MODEL_VGROW
 
 PHYSICAL_PORTS = frozenset({"usb1", "usb2", "plug1", "plug2"})
 A10_PORTS = ("plug1",)
 A22_PORTS = ("usb1", "usb2", "plug1", "plug2")
 VGROW_PORTS = ("usb1", "usb2")
-PORTS_BY_MODEL = {MODEL_A10: A10_PORTS, MODEL_A22: A22_PORTS, "VSCTLY18": VGROW_PORTS}
+PORTS_BY_MODEL = {MODEL_A10: A10_PORTS, MODEL_A22: A22_PORTS, MODEL_VGROW: VGROW_PORTS}
 
 E42AP_CONFIGURED_PORTS = {
     "sgsaDev": "Port A Device",

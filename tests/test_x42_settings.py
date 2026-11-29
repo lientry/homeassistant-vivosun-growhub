@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import replace
-from datetime import time
+from datetime import time, timedelta
 from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock
 
 import pytest
 from homeassistant.components.climate.const import HVACMode
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.entity_platform import EntityPlatform
+from homeassistant.setup import async_setup_component
+from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.binary_sensor import VivosunLowWaterBinarySensorEntity
@@ -38,6 +42,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from homeassistant.core import HomeAssistant
+    from homeassistant.util.unit_system import UnitSystem
 
     from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 
@@ -166,7 +171,7 @@ async def test_x42_ai_entities_and_exact_writes(
     assert numbers[prefix + "ai_target_temperature_day"].native_value == 26.5
     assert numbers[prefix + "ai_target_temperature_night"].native_value == 22
     await switch.async_turn_on()
-    assert mqtt.published[-1][1] == {"state": {"desired": {"aiMode": 1}}}
+    assert mqtt.published[-1][1]["state"] == {"desired": {"aiMode": 1}}
 
 
 @pytest.mark.parametrize("value", [True, float("nan"), float("inf"), 1e308, 9, 36, 22.25])
@@ -178,6 +183,134 @@ async def test_x42_rejects_bad_temperature(x42: tuple[VivosunCoordinator, _Mqtt]
     number = VivosunX42Number(coordinator, "light-0", ("algo", "target", "tarTD"), AI_SETTINGS["tarTD"])
     with pytest.raises(ServiceValidationError):
         await number.async_set_native_value(value)
+    assert not mqtt.published
+
+
+@pytest.mark.parametrize(("domain", "units", "value", "expected"), [
+    ("number", METRIC_SYSTEM, 25.5, 2550),
+    ("number", US_CUSTOMARY_SYSTEM, 77.5, 2550),
+    ("climate", METRIC_SYSTEM, 26, 2600),
+    ("climate", US_CUSTOMARY_SYSTEM, 78, 2600),
+])
+async def test_x42_temperature_service_conversion(
+    hass: HomeAssistant, x42: tuple[VivosunCoordinator, _Mqtt],
+    domain: str, units: UnitSystem, value: float, expected: int,
+) -> None:
+    coordinator, mqtt = x42
+    hass.config.units = units
+    assert await async_setup_component(hass, domain, {})
+    platform = EntityPlatform(
+        hass=hass, logger=logging.getLogger(__name__), domain=domain,
+        platform_name="vivosun_growhub", platform=None,
+        scan_interval=timedelta(seconds=30), entity_namespace=None,
+    )
+    await _receive(coordinator, "thing-0", "get/accepted", {
+        "version": 100, "state": {"reported": _report()},
+    })
+    if domain == "number":
+        entity = VivosunX42Number(coordinator, "light-0", ("algo", "target", "tarTD"), AI_SETTINGS["tarTD"])
+        service, argument = "set_value", "value"
+        desired = {"algo": {"target": {"tarTD": expected}}}
+    else:
+        entity = VivosunHeaterClimateEntity(coordinator, MockConfigEntry(domain=DOMAIN), "light-0", paired=True)
+        service, argument = "set_temperature", "temperature"
+        desired = {"heat": {"tTemp": expected}}
+    try:
+        await platform.async_add_entities([entity])
+        await hass.async_block_till_done()
+        await hass.services.async_call(domain, service, {
+            "entity_id": entity.entity_id, argument: value,
+        }, blocking=True)
+        assert [message["state"] for _, message in mqtt.published] == [{"desired": desired}]
+    finally:
+        await platform.async_reset()
+
+
+async def test_x42_cloud_rejection_is_correlated(
+    x42_pair: tuple[VivosunCoordinator, _Mqtt], caplog: pytest.LogCaptureFixture,
+) -> None:
+    coordinator, mqtt = x42_pair
+    await _receive(coordinator, "thing-0", "get/accepted", {
+        "version": 100, "state": {"reported": _report()},
+    })
+    path = ("algo", "target", "policy")
+    await coordinator.async_set_x42("light-0", path, 1)
+    token = mqtt.published[-1][1]["clientToken"]
+    rejection = {"clientToken": token, "code": 400}
+    await _receive(coordinator, "thing-1", "update/rejected", rejection)
+    assert "Cloud rejected" not in caplog.text
+    await _receive(coordinator, "thing-0", "update/rejected", rejection)
+    assert "Cloud rejected algo.target.policy command (code=400)" in caplog.text
+    assert coordinator.x42_value("light-0", path) == 0
+    caplog.clear()
+    await _receive(coordinator, "thing-0", "update/rejected", rejection)
+    assert "Cloud rejected" not in caplog.text
+
+
+async def test_x42_accessory_remap_requests_recovery_with_ai_active(
+    x42: tuple[VivosunCoordinator, _Mqtt],
+) -> None:
+    coordinator, mqtt = x42
+    original = {"connected": 1, "aiMode": 1, "ble": {"p1": {"prod": 23, "stat": 1}}, "heat": {"state": 1}}
+    await _receive(coordinator, "thing-0", "get/accepted", {
+        "version": 100, "state": {"reported": original},
+        "metadata": {"reported": {"heat": {"state": {"timestamp": 1000}}}},
+    })
+    remapped = {**original, "ble": {"p2": {"prod": 23, "stat": 1}}}
+    await _receive(coordinator, "thing-0", "update/documents", {
+        "previous": {"version": 100, "state": {"reported": original}},
+        "current": {"version": 101, "state": {"reported": remapped},
+                    "metadata": {"reported": {"ble": {"p2": {"stat": {"timestamp": 1010}}}}}},
+    })
+    assert coordinator.x42_ai_active("light-0") is True
+    assert coordinator.x42_paired("light-0", "heat")
+    assert coordinator.x42_value("light-0", ("heat", "state")) is None
+    await coordinator._async_refresh_stale_shadow_states()
+    topic, request = mqtt.published[-1]
+    assert topic == "$aws/things/thing-0/shadow/get"
+    await coordinator._async_refresh_stale_shadow_states()
+    assert len(mqtt.published) == 1
+    await _receive(coordinator, "thing-0", "update/accepted", {
+        "version": 102, "state": {"reported": {"aiMode": 0}},
+    })
+    assert coordinator.x42_ai_active("light-0") is False
+    await _receive(coordinator, "thing-0", "update/accepted", {
+        "version": 103, "state": {"reported": {"aiMode": 1}},
+    })
+    assert coordinator.x42_ai_active("light-0") is True
+    await _receive(coordinator, "thing-0", "get/accepted", {
+        "version": 104, "clientToken": request["clientToken"], "state": {"reported": remapped},
+        "metadata": {"reported": {"heat": {"state": {"timestamp": 1000}}}},
+    })
+    assert coordinator.x42_value("light-0", ("heat", "state")) is None
+    coordinator._last_shadow_refresh_request_at.clear()
+    await coordinator._async_refresh_stale_shadow_states()
+    assert len(mqtt.published) == 2
+    await _receive(coordinator, "thing-0", "get/accepted", {
+        "version": 105, "clientToken": mqtt.published[-1][1]["clientToken"], "state": {"reported": remapped},
+        "metadata": {"reported": {"heat": {"state": {"timestamp": 1011}}}},
+    })
+    assert coordinator.x42_value("light-0", ("heat", "state")) == 1
+    coordinator._last_shadow_refresh_request_at.clear()
+    await coordinator._async_refresh_stale_shadow_states()
+    assert len(mqtt.published) == 2
+
+
+@pytest.mark.parametrize("malformed", [None, "invalid", [], 1])
+async def test_x42_malformed_association_parent_revokes_write_authority(
+    x42: tuple[VivosunCoordinator, _Mqtt], malformed: object,
+) -> None:
+    coordinator, mqtt = x42
+    await _receive(coordinator, "thing-0", "get/accepted", {
+        "version": 100, "state": {"reported": _report()},
+    })
+    assert coordinator.x42_paired("light-0", "heat")
+    await _receive(coordinator, "thing-0", "update/accepted", {
+        "version": 101, "state": {"reported": {"ble": malformed}},
+    })
+    assert not coordinator.x42_paired("light-0", "heat")
+    with pytest.raises(ServiceValidationError):
+        await coordinator.async_set_x42("light-0", ("heat", "state"), 0)
     assert not mqtt.published
 
 
@@ -348,9 +481,9 @@ async def test_x42_route_retirement_and_other_models_reject_accessory_writes(
     })
     assert coordinator.x42_paired("light-0", "heat")
     await coordinator.async_set_x42("light-0", ("heat", "state"), 0)
-    assert mqtt.published[-1] == (
-        "$aws/things/thing-new/shadow/update", {"state": {"desired": {"heat": {"state": 0}}}},
-    )
+    topic, message = mqtt.published[-1]
+    assert topic == "$aws/things/thing-new/shadow/update"
+    assert message["state"] == {"desired": {"heat": {"state": 0}}}
 
 
 async def test_x42_documents_remove_deleted_settings_and_associations(x42: tuple[VivosunCoordinator, _Mqtt]) -> None:
@@ -798,7 +931,7 @@ async def test_x42_heater_enforces_reported_temperature_limits(x42: tuple[Vivosu
             await coordinator.async_set_x42("light-0", ("heat", "tTemp"), value)
     assert not mqtt.published
     await heater.async_set_temperature(temperature=26)
-    assert mqtt.published[-1][1] == {"state": {"desired": {"heat": {"tTemp": 2600}}}}
+    assert mqtt.published[-1][1]["state"] == {"desired": {"heat": {"tTemp": 2600}}}
     await _receive(coordinator, "thing-0", "update/accepted", {
         "version": 101, "state": {"reported": {"heat": {"maxTemp": 2400}}},
     })

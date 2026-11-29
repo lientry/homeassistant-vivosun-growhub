@@ -97,7 +97,10 @@ class VivosunX42Number(CoordinatorEntity[VivosunCoordinator], NumberEntity):  # 
         return self._setting.decode(self.coordinator.x42_value(self._device_id, self._path))
 
     async def async_set_native_value(self, value: float) -> None:
-        await self.coordinator.async_set_x42(self._device_id, self._path, value)
+        converted = (self._setting.unit == UnitOfTemperature.CELSIUS
+                     and getattr(self, "hass", None) is not None
+                     and self.unit_of_measurement == UnitOfTemperature.FAHRENHEIT)
+        await self.coordinator.async_set_x42(self._device_id, self._path, value, round_to_step=converted)
 
 
 class VivosunA22Number(CoordinatorEntity[VivosunCoordinator], NumberEntity):  # type: ignore[misc]

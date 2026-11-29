@@ -35,11 +35,13 @@ class Setting:
     scale: int = 1
     unit: str | None = None
 
-    def encode(self, value: float) -> int:
+    def encode(self, value: float, *, round_to_step: bool = False) -> int:
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not self.low / self.scale <= value <= self.high / self.scale):
             raise ServiceValidationError("Invalid X42 setting")
         scaled = value * self.scale
+        if round_to_step:
+            scaled = self.low + round((scaled - self.low) / self.step) * self.step
         raw = round(scaled)
         if (abs(scaled - raw) > 1e-6 or not self.low <= raw <= self.high
                 or (raw - self.low) % self.step):

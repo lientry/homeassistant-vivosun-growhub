@@ -186,7 +186,10 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
                 raise ServiceValidationError("Invalid heater temperature")
             return
         if self._paired:
-            await self.coordinator.async_set_x42(self._device_id, ("heat", "tTemp"), temperature)
+            await self.coordinator.async_set_x42(
+                self._device_id, ("heat", "tTemp"), temperature,
+                round_to_step=self.coordinator.hass.config.units.temperature_unit == UnitOfTemperature.FAHRENHEIT,
+            )
             return
         target = round(temperature * TEMP_SCALE_FACTOR)
         payload = build_heat_ttemp_payload(target) if self._uses_state_power() else build_heat_target_payload(target)

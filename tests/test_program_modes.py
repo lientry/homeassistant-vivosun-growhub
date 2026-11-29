@@ -165,7 +165,7 @@ async def test_manual_turn_on_starts_stopped_e25_fan(
 
 
 @pytest.mark.parametrize(("model", "auto_code", "cycle_code"), [
-    ("VSCTL001", 2, 1), ("VSCTL002", 2, 1), ("VSCTLE42A", 2, 1), ("VSCTLE42AP", 2, 1),
+    ("VSCTL001", 1, None), ("VSCTL002", 2, 1), ("VSCTLE42A", 2, 1), ("VSCTLE42AP", 2, 1),
     ("VSCTLY18", 2, 1),
 ])
 async def test_duct_presets_write_and_confirm_distinct_modes(

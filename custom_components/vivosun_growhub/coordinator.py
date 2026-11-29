@@ -209,6 +209,18 @@ class _ManualFactRecovery:
     retired_version: int | None
     read_token: str | None = None
     read_version: int | None = None
+    initial_read_required: bool = True
+
+    @property
+    def awaiting_initial_read(self) -> bool:
+        return self.initial_read_required and self.read_version is None
+
+    def accepts_delta(self, version: int) -> bool:
+        return not (
+            (self.retired_version is None and self.awaiting_initial_read)
+            or (self.retired_version is not None and version <= self.retired_version)
+            or (self.read_version is not None and version < self.read_version)
+        )
 
 
 _A22_FIELD_PATHS: tuple[tuple[str, ...], ...] = (
@@ -1285,7 +1297,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         recovery = self._manual_fact_recovery.get(device_id)
         return (is_x42(self.get_device(device_id)) and self.is_mqtt_connected
                 and connected is not False
-                and (connected is True or recovery is None or recovery.read_version is not None))
+                and (connected is True or recovery is None or not recovery.awaiting_initial_read))
 
     def x42_paired(self, device_id: str, accessory: Accessory) -> bool:
         reports = self._x42_reports.get(device_id)
@@ -1314,21 +1326,35 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return None
         return low / setting.scale, high / setting.scale
 
-    async def async_set_x42(self, device_id: str, path: Path, value: float) -> None:
+    async def async_set_x42(
+        self, device_id: str, path: Path, value: float, *, round_to_step: bool = False,
+    ) -> None:
         setting = WRITE_SETTINGS.get(path)
         if setting is None or not self.x42_has(device_id, path):
             raise ServiceValidationError("X42 setting is not currently supported")
-        raw = setting.encode(value)
+        raw = setting.encode(value, round_to_step=round_to_step and path in TEMPERATURE_PATHS)
         if path == ("heat", "tTemp"):
             limits = self.x42_heater_limits(device_id)
-            if limits is None or not limits[0] <= value <= limits[1]:
+            if (limits is None or not limits[0] <= value <= limits[1]
+                    or not limits[0] <= raw / setting.scale <= limits[1]):
                 raise ServiceValidationError("X42 heater target is outside its reported limits")
-        await self.async_publish_shadow_update(payload(path, raw), device_id=device_id, qos=1)
+        await self._async_publish_x42(device_id, path, raw)
 
     async def async_set_x42_ai(self, device_id: str, enabled: bool) -> None:
         if self.x42_ai_active(device_id) is None or type(enabled) is not bool:
             raise ServiceValidationError("AI mode is not currently reported")
-        await self.async_publish_shadow_update(payload(("aiMode",), int(enabled)), device_id=device_id, qos=1)
+        await self._async_publish_x42(device_id, ("aiMode",), int(enabled))
+
+    async def _async_publish_x42(self, device_id: str, path: Path, raw: int) -> None:
+        token = uuid4().hex
+        self._stage_confirmed_receipt(device_id, ".".join(path), token)
+        try:
+            await self.async_publish_shadow_update(
+                {**payload(path, raw), "clientToken": token}, device_id=device_id, qos=1,
+            )
+        except BaseException:
+            self._forget_confirmed_receipt(device_id, token)
+            raise
 
     def _accept_manual_fact(
         self, key: tuple[str, str, str], value: int | None, provenance: _ReportedFieldProvenance,
@@ -3029,11 +3055,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     floor is not None and version < floor for floor in (recovery.retired_version, highest)
                 ):
                     return
-            elif version is None or (
-                (recovery.retired_version is None and recovery.read_version is None)
-                or (recovery.retired_version is not None and version <= recovery.retired_version)
-                or (recovery.read_version is not None and version < recovery.read_version)
-            ):
+            elif version is None or not recovery.accepts_delta(version):
                 return
         metadata = body.get("metadata")
         metadata = metadata.get("reported") if isinstance(metadata, dict) else None
@@ -3135,11 +3157,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     return set()
                 recovery.read_token = None
                 recovery.read_version = version
-            elif (
-                (recovery.retired_version is None and recovery.read_version is None)
-                or (recovery.retired_version is not None and version <= recovery.retired_version)
-                or (recovery.read_version is not None and version < recovery.read_version)
-            ):
+            elif not recovery.accepts_delta(version):
                 return set()
         x42 = device.model_token == MODEL_X42
         if x42 and not self._record_x42_authority(device, document, reported, topic, version):
@@ -3218,9 +3236,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if full_read:
                 if recovery.retired_version is not None and version < recovery.retired_version:
                     return
-            elif ((recovery.retired_version is None and recovery.read_version is None)
-                  or (recovery.retired_version is not None and version <= recovery.retired_version)
-                  or (recovery.read_version is not None and version < recovery.read_version)):
+            elif not recovery.accepts_delta(version):
                 return
         reports = self._x42_reports.setdefault(device_id, _X42Reports())
         values = reports.values
@@ -3353,8 +3369,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         device_id = device.device_id
         route = device.mqtt_route
         highest = self._shadow_versions.get(route.thing) if route is not None else None
-        if version is None or (highest is not None and version < highest):
+        if version is None:
             return False
+        older = highest is not None and version < highest
         current = document.get("current", document)
         metadata = current.get("metadata") if isinstance(current, dict) else None
         metadata = metadata.get("reported") if isinstance(metadata, dict) else None
@@ -3366,10 +3383,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         disconnected = "connected" in reported and reported_connection(reported["connected"]) is not True
         full_read = topic.endswith("/get/accepted")
         explicit = topic.endswith("/update/accepted") and "aiMode" in reported
-        if topic.endswith("/update/documents"):
-            explicit = (type(raw) is not int or raw not in (0, 1)
-                        or _documents_changed_leaf(document, "aiMode", (), raw, stamp))
+        if older and (not explicit or disconnected):
+            return False
         facts = self._confirmed_manual_facts.setdefault((device_id, "controller"), {})
+        if topic.endswith("/update/documents"):
+            explicit = (facts.get("aiMode") is not None or type(raw) is not int or raw not in (0, 1)
+                        or _documents_changed_leaf(document, "aiMode", (), raw, stamp))
         key = (device_id, "controller", "aiMode")
         prior = self._manual_fact_provenance.get(key)
         incoming = _ReportedFieldProvenance(version, stamp)
@@ -3386,7 +3405,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if disconnected:
             self._manual_fact_recovery[device_id] = _ManualFactRecovery(version)
         if facts.get("aiMode") == 0:
-            return True
+            return not older
         for channel in _CONTROLLER_CHANNELS:
             self._confirmed_manual_facts.pop((device_id, channel), None)
         for field, pending in tuple(self._pending_fields.items()):
@@ -3442,11 +3461,24 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return
         for device, route in self._routed_devices(self._devices):
             if (self._shadow_connection_state(device.device_id) is not False
-                    and not self._manual_recovery_incomplete(device, route)):
+                    and not self._manual_recovery_incomplete(device, route)
+                    and not self._x42_accessory_recovery_incomplete(device.device_id)):
                 continue
             if not self._shadow_refresh_due(device.device_id):
                 continue
             await self._async_request_shadow_refresh(device.device_id)
+
+    def _x42_accessory_recovery_incomplete(self, device_id: str) -> bool:
+        reports = self._x42_reports.get(device_id)
+        if reports is None or not self._x42_current(device_id):
+            return False
+        return any(
+            path[0] in PRODUCTS and path in reports.provenance and boundary.timestamp is not None
+            and (path in WRITE_SETTINGS or path in (("heat", "minTemp"), ("heat", "maxTemp")))
+            and paired_port(reports.values, path[0]) is not None
+            and (path not in TEMPERATURE_PATHS or reports.values.get(("tUnit",)) == 0)
+            for path, boundary in reports.invalidated.items()
+        )
 
     def _manual_recovery_incomplete(self, device: DeviceInfo, route: MqttRoute) -> bool:
         recovery = self._manual_fact_recovery.get(device.device_id)
@@ -3454,7 +3486,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if device.device_type != "controller":
             return False
         if device.model_token == MODEL_X42:
-            if recovery is not None and recovery.read_version is None:
+            if recovery is not None and recovery.awaiting_initial_read:
                 return True
             ai = self.x42_ai_active(device.device_id)
             if ai is not False:
@@ -3505,7 +3537,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         boundary = self._shadow_route_boundaries.get(device.mqtt_route.thing)
         recovery = self._manual_fact_recovery.get(device_id)
         if device.model_token == MODEL_X42 and recovery is None:
-            recovery = self._manual_fact_recovery.setdefault(device_id, _ManualFactRecovery(None))
+            recovery = self._manual_fact_recovery.setdefault(
+                device_id, _ManualFactRecovery(None, initial_read_required=self.x42_ai_active(device_id) is None),
+            )
         if device.model_token == MODEL_A22 or boundary is not None or recovery is not None:
             token = uuid4().hex
             if device.model_token == MODEL_A22:
