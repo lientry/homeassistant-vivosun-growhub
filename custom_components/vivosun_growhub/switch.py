@@ -13,7 +13,6 @@ from .const import DOMAIN
 from .coordinator import VivosunCoordinator
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
-from .models import client_model_token
 from .ports import PORTS_BY_MODEL, PortReport, build_manual_port_payload, reported_port
 from .vseed import STAGES, command, reported_seed
 
@@ -63,7 +62,7 @@ async def async_setup_entry(
 
     def factory(device: VivosunDeviceInfo) -> list[SwitchEntity]:
         entities: list[SwitchEntity] = []
-        model = client_model_token(device.client_id)
+        model = device.model_token
         if model in PORTS_BY_MODEL:
             entities.extend(
                 VivosunPortSwitch(coordinator, device.device_id, port, model) for port in PORTS_BY_MODEL[model]

@@ -24,7 +24,7 @@ from custom_components.vivosun_growhub.gardens import (
     GardenPlans,
     parse_garden_plans,
 )
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.sensor import async_setup_entry
 
 if TYPE_CHECKING:
@@ -66,7 +66,7 @@ def _inventory(*, moved: bool = False, renamed: bool = False) -> GardenInventory
 
 
 def _device(device_id: str, scene_id: int) -> DeviceInfo:
-    return DeviceInfo(device_id, f"vivosun-VSCTLE42A-test-{device_id}", f"topic/{device_id}",
+    return DeviceInfo(device_id, 'VSCTLE42A', MqttRoute(f"vivosun-VSCTLE42A-test-{device_id}", f"topic/{device_id}"),
                       device_id, True, scene_id, "controller")
 
 

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from discovery_stubs import DiscoveryCoordinatorStub
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.select import (
     OPTION_CURE_ONLY,
     OPTION_STOPPED,
@@ -22,10 +22,22 @@ from custom_components.vivosun_growhub.select import (
 async def test_spectrum_requires_opt_in(hass: HomeAssistant) -> None:
     coordinator = _StubCoordinator()
     controller = DeviceInfo(
-        "controller-1", "vivosun-VSCTLE42A-account-1", "topic-a", "AeroLight", True, 1, "controller"
+        "controller-1",
+        "VSCTLE42A",
+        MqttRoute("vivosun-VSCTLE42A-account-1", "topic-a"),
+        "AeroLight",
+        True,
+        1,
+        "controller",
     )
     spider = DeviceInfo(
-        "controller-2", "vivosun-VSCTLE42A-account-2", "topic-b", "Spider Farmer", True, 2, "controller"
+        "controller-2",
+        "VSCTLE42A",
+        MqttRoute("vivosun-VSCTLE42A-account-2", "topic-b"),
+        "Spider Farmer",
+        True,
+        2,
+        "controller",
     )
     coordinator._device = controller
     coordinator._devices = [controller, spider]
@@ -45,8 +57,18 @@ async def test_spectrum_requires_opt_in(hass: HomeAssistant) -> None:
 async def test_spectrum_default_off_for_vgrow_and_external_controllers(hass: HomeAssistant) -> None:
     coordinator = _StubCoordinator()
     coordinator._devices = [
-        DeviceInfo("vgrow", "vivosun-VSCTLY18-account", "topic-1", "VGrow", True, 1, "controller"),
-        DeviceInfo("spider", "vivosun-VSCTLE42A-account", "topic-2", "Spider Farmer", True, 2, "controller"),
+        DeviceInfo(
+            "vgrow", "VSCTLY18", MqttRoute("vivosun-VSCTLY18-account", "topic-1"), "VGrow", True, 1, "controller"
+        ),
+        DeviceInfo(
+            "spider",
+            "VSCTLE42A",
+            MqttRoute("vivosun-VSCTLE42A-account", "topic-2"),
+            "Spider Farmer",
+            True,
+            2,
+            "controller",
+        ),
     ]
     for device in coordinator._devices:
         coordinator.data["shadows"][device.device_id] = {"confirmed_spectrum": {"spec": 50}}
@@ -77,8 +99,8 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         }
         self._device = DeviceInfo(
             device_id=_DEV_ID,
-            client_id="vivosun-VSCBC80-acc-dev-1",
-            topic_prefix="prefix",
+            model='VSCBC80',
+            mqtt_route=MqttRoute("vivosun-VSCBC80-acc-dev-1", "prefix"),
             name="VCure C80",
             online=True,
             scene_id=0,
@@ -87,6 +109,7 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         )
         self.is_mqtt_connected = True
         self.async_publish_shadow_update = AsyncMock()
+        self.manual_restore_allowed = Mock(return_value=True)
 
     @property
     def device(self) -> DeviceInfo:
@@ -97,7 +120,7 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         return getattr(self, "_devices", [self._device])
 
     def get_device(self, device_id: str) -> DeviceInfo | None:
-        return self._device if device_id == _DEV_ID else None
+        return next((device for device in self.devices if device.device_id == device_id), None)
 
 
 async def test_select_setup_and_current_option(hass: HomeAssistant) -> None:

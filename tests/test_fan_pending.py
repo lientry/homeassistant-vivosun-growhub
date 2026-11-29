@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import EntityPlatform
 from homeassistant.setup import async_setup_component
 
 from custom_components.vivosun_growhub.fan import VivosunCirculationFanEntity, VivosunDuctFanEntity
-from custom_components.vivosun_growhub.models import DeviceInfo
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
 from custom_components.vivosun_growhub.shadow import dfan_shadow_to_percentage, parse_shadow_document
 from tests.test_light_pending import _receive, _setup
 
@@ -122,7 +122,7 @@ async def test_duct_auto_is_zero_output_and_bare_on_changes_mode(hass: HomeAssis
     coordinator, mqtt, _ = _setup(hass)
     # The controller identity determines Auto=2 instead of the legacy Auto=1.
     coordinator._devices = [DeviceInfo(
-        "light-0", "vivosun-VSCTLE42A-test", "topic/0", "GrowHub E42A",
+        "light-0", 'VSCTLE42A', MqttRoute("vivosun-VSCTLE42A-test", "topic/0"), "GrowHub E42A",
         True, 66078, "controller",
     )]
     coordinator._build_topic_maps()
@@ -354,9 +354,17 @@ async def test_native_ha_auto_toggle_off_projects_mode_and_level_before_report(
 ) -> None:
     """A duct Auto fan is logically On even if its measured speed is zero."""
     coordinator, mqtt, _ = _setup(hass)
-    coordinator._devices = [DeviceInfo(
-        "light-0", client_id, "topic/0", "Test controller", True, 66078, "controller",
-    )]
+    coordinator._devices = [
+        DeviceInfo(
+            "light-0",
+            model_from_client_id(client_id),
+            MqttRoute(client_id, "topic/0"),
+            "Test controller",
+            True,
+            66078,
+            "controller",
+        )
+    ]
     coordinator._build_topic_maps()
     assert await async_setup_component(hass, "fan", {})
     platform = EntityPlatform(
@@ -497,7 +505,7 @@ async def test_mode_only_auto_is_provisional_without_inventing_output(hass: Home
 async def test_e42a_cycle_uses_token_pending_rejection_and_latest_intent(hass: HomeAssistant) -> None:
     coordinator, mqtt, _ = _setup(hass)
     coordinator._devices = [DeviceInfo(
-        "light-0", "vivosun-VSCTLE42A-test", "topic/0", "GrowHub E42A",
+        "light-0", 'VSCTLE42A', MqttRoute("vivosun-VSCTLE42A-test", "topic/0"), "GrowHub E42A",
         True, 66078, "controller",
     )]
     coordinator._build_topic_maps()
@@ -755,9 +763,17 @@ async def test_duct_mode_pending_is_isolated_from_light_and_other_controller(has
 async def test_e42a_reported_output_and_mode_survive_sparse_manual_updates(hass: HomeAssistant) -> None:
     coordinator, _, _ = _setup(hass)
     client_id = "vivosun-VSCTLE42A-test"
-    coordinator._devices = [DeviceInfo(
-        "light-0", client_id, "topic/0", "GrowHub E42A", True, 66078, "controller",
-    )]
+    coordinator._devices = [
+        DeviceInfo(
+            "light-0",
+            model_from_client_id(client_id),
+            MqttRoute(client_id, "topic/0"),
+            "GrowHub E42A",
+            True,
+            66078,
+            "controller",
+        )
+    ]
     coordinator._build_topic_maps()
     fan = VivosunDuctFanEntity(coordinator, "light-0")
     level_key = ("light-0", "dFan", "level")

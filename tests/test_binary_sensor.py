@@ -10,7 +10,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.binary_sensor import VivosunConnectionBinarySensorEntity, async_setup_entry
 from custom_components.vivosun_growhub.const import DOMAIN
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -23,8 +23,8 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         self.data: dict[str, object] = {}
         self._device = DeviceInfo(
             device_id=_DEV_ID,
-            client_id="vivosun-VSCTLE42A-acc-dev-1",
-            topic_prefix="prefix",
+            model='VSCTLE42A',
+            mqtt_route=MqttRoute("vivosun-VSCTLE42A-acc-dev-1", "prefix"),
             name="GrowHub",
             online=True,
             scene_id=66078,

@@ -17,7 +17,7 @@ from custom_components.vivosun_growhub.fan import (
     VivosunDuctFanEntity,
     async_setup_entry,
 )
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData, model_from_client_id
 from custom_components.vivosun_growhub.shadow import (
     build_cfan_level_payload,
     build_cfan_oscillate_payload,
@@ -38,8 +38,8 @@ _DEV_ID_2 = "dev-2"
 def _controller_device(device_id: str) -> DeviceInfo:
     return DeviceInfo(
         device_id=device_id,
-        client_id=f"vivosun-VSCTLE42A-acc-{device_id}",
-        topic_prefix=f"prefix/{device_id}",
+        model='VSCTLE42A',
+        mqtt_route=MqttRoute(f"vivosun-VSCTLE42A-acc-{device_id}", f"prefix/{device_id}"),
         name=f"GrowHub {device_id}",
         online=True,
         scene_id=66078,
@@ -292,7 +292,7 @@ async def test_duct_fan_auto_turn_on_preserves_preset_and_legacy_mode() -> None:
         device_id=_DEV_ID,
     )
 
-    legacy = replace(_controller_device(_DEV_ID), client_id="vivosun-VSCTL001-acc-dev-1")
+    legacy = replace(_controller_device(_DEV_ID), model='VSCTL001')
     old_coordinator = _StubCoordinator([legacy])
     old_coordinator.data = {"shadows": {_DEV_ID: {"dFan": {"level": 60, "mode": 0}}}}
     await _make_dfan(old_coordinator).async_turn_on(preset_mode="auto")
@@ -320,7 +320,7 @@ async def test_duct_fan_auto_turn_on_preserves_preset_and_legacy_mode() -> None:
 async def test_duct_reported_operation_is_model_specific_and_read_only(
     model: str, mode: int | None, operation: str | None, preset: str | None,
 ) -> None:
-    device = replace(_controller_device(_DEV_ID), client_id=f"vivosun-{model}-acc-dev-1")
+    device = replace(_controller_device(_DEV_ID), model=model_from_client_id(f"vivosun-{model}-acc-dev-1"))
     coordinator = _StubCoordinator([device])
     reported = {"lv": 0}
     if mode is not None:

@@ -11,7 +11,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.switch import VivosunPortSwitch, async_setup_entry
 
 
@@ -30,14 +30,16 @@ async def _setup_port_reports(hass: object, *devices: DeviceInfo) -> tuple[Vivos
 
 
 async def _deliver_port_report(coordinator: VivosunCoordinator, device: DeviceInfo, state: dict[str, object]) -> None:
+    assert device.mqtt_route is not None
     await coordinator._handle_mqtt_publish(
-        f"$aws/things/{device.client_id}/shadow/update/accepted", json.dumps({"state": state}).encode(), 1
+        f"$aws/things/{device.mqtt_route.thing}/shadow/update/accepted", json.dumps({"state": state}).encode(), 1
     )
 
 
 async def test_vgrow_port_registration_preserves_model_and_port_boundaries(hass: object) -> None:
     def device(model: str, kind: str = "controller") -> DeviceInfo:
-        return DeviceInfo(model.lower(), f"vivosun-{model}-account", f"topic/{model}", model, True, 0, kind)
+        route = MqttRoute(f"vivosun-{model}-account", f"topic/{model}")
+        return DeviceInfo(model.lower(), model, route, model, True, 0, kind)
 
     vgrow, lookalike = device("VSCTLY18"), device("VSCTLY19")
     a22, seed = device("VSPLUGA22", "a22"), device("VSSBS40", "vseed")
@@ -59,7 +61,9 @@ async def test_vgrow_port_registration_preserves_model_and_port_boundaries(hass:
 
 
 async def test_vgrow_port_refuses_unsafe_manual_and_unknown_outputs(hass: object) -> None:
-    device = DeviceInfo("vgrow-guard", "vivosun-VSCTLY18-guard", "topic/guard", "VGrow", True, 0, "controller")
+    device = DeviceInfo(
+        "vgrow-guard", "VSCTLY18", MqttRoute("vivosun-VSCTLY18-guard", "topic/guard"), "VGrow", True, 0, "controller"
+    )
     coordinator, entities = await _setup_port_reports(hass, device)
     usb1 = next(entity for entity in entities if entity.unique_id.endswith("_usb1"))
     await _deliver_port_report(coordinator, device, {"reported": {
@@ -94,7 +98,9 @@ async def test_vgrow_port_refuses_unsafe_manual_and_unknown_outputs(hass: object
 
 
 async def test_vgrow_usb_capture_ingress_to_switches(hass: object) -> None:
-    device = DeviceInfo("vgrow-1", "vivosun-VSCTLY18-account", "topic/vgrow", "VGrow", True, 42, "controller")
+    device = DeviceInfo(
+        "vgrow-1", "VSCTLY18", MqttRoute("vivosun-VSCTLY18-account", "topic/vgrow"), "VGrow", True, 42, "controller"
+    )
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
     coordinator._devices = [device]
     coordinator._build_topic_maps()
@@ -114,7 +120,7 @@ async def test_vgrow_usb_capture_ingress_to_switches(hass: object) -> None:
     usb1, usb2 = sorted(switches, key=lambda switch: switch.unique_id)
     assert usb1.available is False
 
-    topic = f"$aws/things/{device.client_id}/shadow/update/accepted"
+    topic = f"$aws/things/{device.mqtt_route.thing}/shadow/update/accepted"
 
     async def deliver(state: dict[str, object], *, documents: bool = False) -> None:
         path = topic.replace("/accepted", "/documents") if documents else topic
@@ -161,7 +167,9 @@ async def test_vgrow_usb_capture_ingress_to_switches(hass: object) -> None:
 
 
 async def test_vgrow_usb_exact_model_only(hass: object) -> None:
-    device = DeviceInfo("other-1", "vivosun-VSCTLY19-account", "topic/other", "Other", True, 42, "controller")
+    device = DeviceInfo(
+        "other-1", "VSCTLY19", MqttRoute("vivosun-VSCTLY19-account", "topic/other"), "Other", True, 42, "controller"
+    )
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
     coordinator._devices = [device]
     coordinator.data = {}

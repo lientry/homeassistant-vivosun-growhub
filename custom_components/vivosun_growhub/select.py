@@ -16,7 +16,6 @@ from .controls import require_selected_control, supports_local_program_mode
 from .coordinator import VivosunCoordinator
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
-from .models import client_model_token
 from .ports import A22_PORTS
 from .shadow import build_light_mode_payload, build_light_spectrum_payload
 from .vseed import STAGES, command, reported_seed, stage_name
@@ -64,7 +63,7 @@ async def async_setup_entry(
     if coordinator is None:
         return
     def factory(device: VivosunDeviceInfo) -> list[SelectEntity]:
-        if client_model_token(device.client_id) == "VSPLUGA22":
+        if device.model_token == "VSPLUGA22":
             return [VivosunA22ModeSelect(coordinator, device.device_id, port) for port in A22_PORTS]
         if device.device_type == "curing_box":
             return [VivosunCureModeSelect(coordinator, device.device_id)]

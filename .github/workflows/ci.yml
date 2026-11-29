@@ -34,6 +34,7 @@ jobs:
         run: >-
           pytest
           -p pytest_asyncio.plugin
+          -p pytest_socket
           -p pytest_homeassistant.plugins
           -p pytest_cov.plugin
           --cov=custom_components.vivosun_growhub.api

@@ -11,7 +11,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.light import VivosunLightEntity, async_setup_entry
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.shadow import build_light_spectrum_payload
 
 if TYPE_CHECKING:
@@ -24,8 +24,8 @@ _DEV_ID_2 = "dev-2"
 def _controller_device(device_id: str) -> DeviceInfo:
     return DeviceInfo(
         device_id=device_id,
-        client_id=f"vivosun-VSCTLE42A-acc-{device_id}",
-        topic_prefix=f"prefix/{device_id}",
+        model='VSCTLE42A',
+        mqtt_route=MqttRoute(f"vivosun-VSCTLE42A-acc-{device_id}", f"prefix/{device_id}"),
         name=f"GrowHub {device_id}",
         online=True,
         scene_id=66078,

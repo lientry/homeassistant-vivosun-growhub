@@ -28,7 +28,7 @@ from custom_components.vivosun_growhub.const import (
     OPTION_SPECTRUM_CONTROLLERS,
     OPTION_SUPPORT_CAPTURE_ENABLED,
 )
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.sensor import VivosunChannelSensorEntity, async_setup_entry
 
 if TYPE_CHECKING:
@@ -111,7 +111,7 @@ async def test_global_manual_toggle_on_existing_options_screen_preserves_all_oth
     hass: HomeAssistant, enable_custom_integrations: None,
 ) -> None:
     coordinator = _StubCoordinator()
-    coordinator.camera_devices = [DeviceInfo("camera-1", "", "", "GrowCam", True, 1, "camera")]
+    coordinator.camera_devices = [DeviceInfo("camera-1", '', None, "GrowCam", True, 1, "camera")]
     entry = MockConfigEntry(domain=DOMAIN, data={CONF_HAS_CAMERA: True}, options={
         OPTION_SUPPORT_CAPTURE_ENABLED: True,
         OPTION_SPECTRUM_CONTROLLERS: [_DEV_ID], CONF_CAMERA_IPS: {"camera-1": "10.0.15.202"},
@@ -338,7 +338,7 @@ async def test_options_flow_clear_last_camera_ip_preserves_spectrum_and_other_op
 ) -> None:
     coordinator = _StubCoordinator()
     coordinator.camera_devices = [
-        DeviceInfo("camera-1", "", "", "GrowCam", True, 1001, "camera")
+        DeviceInfo("camera-1", '', None, "GrowCam", True, 1001, "camera")
     ]
     entry = MockConfigEntry(domain=DOMAIN, data={CONF_HAS_CAMERA: True}, options={
         OPTION_SUPPORT_CAPTURE_ENABLED: True,
@@ -375,7 +375,7 @@ async def test_options_flow_clears_one_camera_but_keeps_other_camera_ip(
 ) -> None:
     coordinator = _StubCoordinator()
     coordinator.camera_devices = [
-        DeviceInfo(f"camera-{i}", "", "", f"GrowCam {i}", True, 1000 + i, "camera")
+        DeviceInfo(f"camera-{i}", '', None, f"GrowCam {i}", True, 1000 + i, "camera")
         for i in (1, 2)
     ]
     entry = MockConfigEntry(domain=DOMAIN, data={CONF_HAS_CAMERA: True}, options={
@@ -445,7 +445,7 @@ async def test_oscillation_option_per_controller_default_off_and_removable_with_
     hass: HomeAssistant, enable_custom_integrations: None,
 ) -> None:
     coordinator = _StubCoordinator()
-    coordinator.camera_devices = [DeviceInfo("camera-1", "", "", "GrowCam", True, 1, "camera")]
+    coordinator.camera_devices = [DeviceInfo("camera-1", '', None, "GrowCam", True, 1, "camera")]
     entry = MockConfigEntry(domain=DOMAIN, data={CONF_HAS_CAMERA: True}, options={
         "unrelated_future_setting": 42,
         OPTION_SUPPORT_CAPTURE_ENABLED: True, OPTION_SPECTRUM_CONTROLLERS: [_DEV_ID],
@@ -527,8 +527,8 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
     def __init__(self) -> None:
         self._device = DeviceInfo(
             device_id=_DEV_ID,
-            client_id="vivosun-VSCTLE42A-acc-dev-1",
-            topic_prefix="prefix",
+            model='VSCTLE42A',
+            mqtt_route=MqttRoute("vivosun-VSCTLE42A-acc-dev-1", "prefix"),
             name="GrowHub",
             online=True,
             scene_id=66078,
@@ -649,8 +649,8 @@ async def test_options_flow_updates_camera_ip_when_camera_supported(
     coordinator.camera_devices = [
         DeviceInfo(
             device_id="camera-1",
-            client_id="",
-            topic_prefix="",
+            model='',
+            mqtt_route=None,
             name="GrowCam C4",
             online=True,
             scene_id=1001,
@@ -695,8 +695,8 @@ async def test_options_flow_rejects_invalid_camera_ip(
     coordinator.camera_devices = [
         DeviceInfo(
             device_id="camera-1",
-            client_id="",
-            topic_prefix="",
+            model='',
+            mqtt_route=None,
             name="GrowCam C4",
             online=True,
             scene_id=1001,
@@ -740,8 +740,8 @@ async def test_options_flow_blank_camera_ip_is_treated_as_noop(
     coordinator.camera_devices = [
         DeviceInfo(
             device_id="camera-1",
-            client_id="",
-            topic_prefix="",
+            model='',
+            mqtt_route=None,
             name="GrowCam C4",
             online=True,
             scene_id=1001,
@@ -783,8 +783,8 @@ async def test_options_flow_converts_legacy_camera_ip_and_configures_second_came
     coordinator.camera_devices = [
         DeviceInfo(
             device_id=f"camera-{index}",
-            client_id="",
-            topic_prefix="",
+            model='',
+            mqtt_route=None,
             name=f"GrowCam Tent {index}",
             online=True,
             scene_id=1000 + index,
