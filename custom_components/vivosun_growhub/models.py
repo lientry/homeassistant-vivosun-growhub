@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from .devices import MODEL_THB1
+
 if TYPE_CHECKING:
     from .coordinator import VivosunCoordinator
 
@@ -49,6 +51,7 @@ class DeviceInfo:
     camera_username: str | None = None
     camera_password: str | None = None
     supports_point_log: bool = True
+    device_group_id: int | None = None
 
     @property
     def model_token(self) -> str:
@@ -67,6 +70,8 @@ def infer_device_type(name: str, model: str = "", *, client_id: str = "") -> str
         return "vseed"
     if model_token == "VSACA08":
         return "air_conditioner"
+    if model_token == MODEL_THB1:
+        return "aerolab"
     if model_token.startswith("VSCTL") or "growhub" in combined or "controller" in combined:
         return "controller"
     if model_token.startswith("VSDRY") or "aerodrain" in combined or "dehumidifier" in combined:

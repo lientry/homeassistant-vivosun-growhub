@@ -286,6 +286,7 @@ async def test_upgrade_reload_keeps_historical_rows_and_physical_identity(hass: 
             assert old_state is None or old_state.state == "unavailable"
             current_measurement = registry.async_get(measurement.entity_id)
             assert current_measurement is not None
+            assert current_measurement.original_name == "Probe Temperature"
             assert (current_measurement.unique_id, current_measurement.device_id, current_measurement.name,
                     current_measurement.disabled_by) == (
                 measurement.unique_id, physical.id, "Tent temperature", None,

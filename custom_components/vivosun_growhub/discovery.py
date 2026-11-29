@@ -33,6 +33,7 @@ def watch_devices(
     factory: Callable[[DeviceInfo], Sequence[Entity]],
     *,
     cameras: bool = False,
+    allow_unrouted: bool = False,
     control_platform: EntityPlatform | None = None,
 ) -> None:
     seen: set[str] = set()
@@ -136,7 +137,7 @@ def watch_devices(
                 retry_counts.pop(device.device_id, None)
                 pending_e25[device.device_id] = device
                 continue
-            if not cameras and device.mqtt_route is None:
+            if not cameras and not allow_unrouted and device.mqtt_route is None:
                 continue
             if device.device_id in seen:
                 continue

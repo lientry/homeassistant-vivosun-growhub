@@ -534,7 +534,7 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
             scene_id=66078,
             device_type="controller",
         )
-        self.data: dict[str, object] = {"sensors": {_DEV_ID: {"inTemp": 2500}}}
+        self.data: dict[str, object] = {"sensors": {_DEV_ID: {"probe_temperature": 2500}}}
         self.is_mqtt_connected = True
 
     @property

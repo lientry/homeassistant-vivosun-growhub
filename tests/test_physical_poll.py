@@ -61,7 +61,7 @@ async def test_late_physical_poll_does_not_overwrite_newer_values(
     resume.set()
     await first
     assert coordinator._sensor_states[device.device_id] == (
-        {key: 1948} if device.device_type != "vseed" else {
+        {"probe_temperature": 1948} if device.device_type != "vseed" else {
             "rTemp": 1948, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None,
         }
     )
@@ -135,5 +135,5 @@ async def test_older_failed_physical_poll_does_not_erase_newer_success(
             await first
     else:
         await first
-    assert coordinator._sensor_states[CONTROLLER.device_id] == {"inTemp": 1948}
+    assert coordinator._sensor_states[CONTROLLER.device_id] == {"probe_temperature": 1948}
     await coordinator.async_shutdown()

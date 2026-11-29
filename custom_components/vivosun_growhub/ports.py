@@ -10,6 +10,23 @@ A22_PORTS = ("usb1", "usb2", "plug1", "plug2")
 VGROW_PORTS = ("usb1", "usb2")
 PORTS_BY_MODEL = {"VSPLUGA10": A10_PORTS, "VSPLUGA22": A22_PORTS, "VSCTLY18": VGROW_PORTS}
 
+E42AP_CONFIGURED_PORTS = {
+    "sgsaDev": "Port A Device",
+    "sgsbDev": "Port B Device",
+    "sgscDev": "Port C Device",
+    "sgsdDev": "Port D Device",
+    "sgseDev": "Port E Device",
+    "sgslDev": "Light Port Device",
+}
+E42AP_CONFIGURED_DEVICES = {0: "Not Connected", 2: "Light", 5: "Duct Fan", 11: "Circulation Fan"}
+E25_CONFIGURED_DEVICES = {0: "Not Connected", 2: "Light", 4: "Circulation Fan", 5: "Duct Fan"}
+
+
+def configured_port_device(value: object, devices: Mapping[int, str]) -> str | None:
+    if type(value) is not int:
+        return None
+    return devices.get(value, f"Unknown ({value})")
+
 
 @dataclass(frozen=True)
 class PortReport:

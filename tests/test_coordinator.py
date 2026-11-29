@@ -132,12 +132,12 @@ class _ApiStub:
     async def get_point_log(
         self,
         _tokens: AuthTokens,
-        _device: DeviceInfo,
+        device: DeviceInfo,
         *,
         start_time: int,
         end_time: int,
     ) -> dict[str, int | None]:
-        _ = (start_time, end_time)
+        _ = (device, start_time, end_time)
         self.calls.append("get_point_log")
         return dict(self.point_log)
 
@@ -1544,7 +1544,7 @@ async def test_camera_only_refresh_discovers_inventory_then_route_and_route_loss
         assert discovered == [[], ["inventory-only"]]
         assert coordinator.camera_devices == [camera]
         assert coordinator.get_device("inventory-only") == unrouted
-        assert coordinator._sensor_states["inventory-only"] == {"inTemp": 2345}
+        assert coordinator._sensor_states["inventory-only"] == {"probe_temperature": 2345}
         assert await coordinator._attempt_reconnect()
         assert "get_aws_identity" not in api.calls
         assert not aws.calls and not _MqttStub.instances

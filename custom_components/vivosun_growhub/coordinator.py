@@ -43,13 +43,14 @@ from .const import (
     TOPIC_SHADOW_UPDATE_DOCUMENTS,
     TOPIC_SHADOW_UPDATE_REJECTED,
 )
+from .devices import MODEL_E25, MODEL_E42AP, MODEL_THB1, S04_LIGHT_MAX, S04_REPORTED_KEYS, normalize_climate
 from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunResponseError
 from .garden_topology import GardenTopology, garden_membership
 from .gardens import GardenPlanRead
 from .model_metadata import support_capture_model_metadata
 from .models import CaptureDevice, model_from_client_id
 from .mqtt_client import MQTTClient, MQTTConnectionError, MQTTError
-from .ports import A22_PORTS, build_manual_port_payload
+from .ports import A22_PORTS, E42AP_CONFIGURED_PORTS, build_manual_port_payload
 from .redaction import redact_identifier
 from .shadow import (
     ChannelSensorState,
@@ -220,11 +221,12 @@ class _A22Receipt:
 
 def _reported_field_is_fresh(
     previous: _ReportedFieldProvenance | None, incoming: _ReportedFieldProvenance, topic: str,
+    *, version_breaks_timestamp_ties: bool = False,
 ) -> bool:
     """Reject stale per-leaf reads without imposing whole-shadow ordering.
 
     Equal-version reports can supply different fields. Metadata timestamps have
-    one-second precision, so same-time GETs cannot override known reports.
+    one-second precision, so same-time GETs cannot override known reports by default.
     """
     if previous is None:
         return True
@@ -233,7 +235,10 @@ def _reported_field_is_fresh(
     if previous.timestamp is not None and incoming.timestamp is not None:
         if incoming.timestamp < previous.timestamp:
             return False
-        if incoming.timestamp == previous.timestamp and topic.endswith("/get/accepted"):
+        if incoming.timestamp == previous.timestamp and topic.endswith("/get/accepted") and not (
+            version_breaks_timestamp_ties and previous.version is not None
+            and incoming.version is not None and incoming.version > previous.version
+        ):
             return False
     if (
         previous.version == incoming.version and previous.version is not None
@@ -327,6 +332,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._shadow_route_boundaries: dict[str, _ShadowRouteBoundary] = {}
         self._e25_selection: dict[str, int | None] = {}
         self._e25_selection_provenance: dict[str, _ReportedFieldProvenance] = {}
+        self._e42ap_reported: dict[tuple[str, str], tuple[int | None, _ReportedFieldProvenance]] = {}
         self._pending_fields: dict[_FieldKey, _PendingField] = {}
         self._reported_fields: dict[tuple[str, _Channel, str], _ReportedFieldProvenance] = {}
         self._has_reported_fields: set[_FieldKey] = set()
@@ -500,6 +506,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         device = self.get_device(device_id)
         return selected_controls(device, self._e25_selection.get(device_id)) if device is not None else frozenset()
 
+    def reported_e25_selection(self, device_id: str) -> int | None:
+        return self._e25_selection.get(device_id)
+
     def supports_control(self, device_id: str, control: str) -> bool:
         """Expose selected control eligibility to discovery and retained entities."""
         return control in self.selected_controls(device_id)
@@ -602,6 +611,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._devices.clear()
             self._camera_devices.clear()
             self._shadow_states.clear()
+            self._e42ap_reported.clear()
             self._e25_selection.clear()
             self._e25_selection_provenance.clear()
             for pending in self._pending_fields.values():
@@ -1598,12 +1608,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         timestamp = raw_timestamp if type(raw_timestamp) is int and raw_timestamp >= 0 else None
         previous = self._e25_selection_provenance.get(device_id)
         incoming = _ReportedFieldProvenance(version, timestamp)
-        # A newer shadow version orders selection changes within the same second.
-        if not _reported_field_is_fresh(previous, incoming, topic) and not (
-            previous is not None and previous.version is not None
-            and version is not None and version > previous.version
-            and timestamp is not None and timestamp == previous.timestamp
-        ):
+        if not _reported_field_is_fresh(previous, incoming, topic, version_breaks_timestamp_ties=True):
             return
         selection = reported["ctrlTyp"]
         self._e25_selection_provenance[device_id] = incoming
@@ -1897,6 +1902,13 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 self._garden_reads[scene_id] = GardenPlanRead(
                     read.plans, "refreshing",
                 )
+        listed_devices = {device.device_id: device for device in physical}
+        for previous in self._devices:
+            if previous.model_token == MODEL_THB1:
+                current = listed_devices.get(previous.device_id)
+                if (current is None or current.model_token != MODEL_THB1
+                        or current.scene_id != previous.scene_id or not current.supports_point_log):
+                    self._sensor_states.pop(previous.device_id, None)
         self._all_devices = devices
         self._capture_devices = list({device.client_id: device for device in capture_devices}.values())
         self._devices = sorted(physical_devices.values(), key=lambda d: d.device_id)
@@ -1967,6 +1979,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         for fields in (self._has_reported_fields, self._locally_commanded_fields):
             fields.difference_update(key for key in tuple(fields) if key[0] == device_id)
         self._shadow_states.pop(device_id, None)
+        _discard_device_entries(self._e42ap_reported, device_id)
         self._confirmed_spectrum.pop(device_id, None)
         self._spectrum_report_provenance.pop(device_id, None)
         self._e25_selection.pop(device_id, None)
@@ -1989,21 +2002,21 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     async def _refresh_point_log(self) -> None:
         """Refresh climate telemetry from the REST point-log endpoint for all devices."""
-        tokens = self._tokens
-        if tokens is None or not self._devices:
+        if self._tokens is None:
             return
 
-        end_time = int(datetime.now(tz=UTC).timestamp())
-        start_time = end_time - _POINT_LOG_WINDOW_SECONDS
         for device in self._devices:
-            if not device.supports_point_log:
+            thb = device.model_token == MODEL_THB1
+            if not device.supports_point_log or (thb and device not in self._all_devices):
                 continue
+            end_time = int(datetime.now(tz=UTC).timestamp())
+            start_time = end_time - _POINT_LOG_WINDOW_SECONDS
             generation = self._inventory_generation
             version = self._physical_sample_versions.get(device.device_id, 0) + 1
             self._physical_sample_versions[device.device_id] = version
             try:
-                point_log = await self._api.get_point_log(
-                    tokens, device, start_time=start_time, end_time=end_time
+                point_log = await self._authenticated_read(
+                    partial(self._api.get_point_log, device=device, start_time=start_time, end_time=end_time)
                 )
                 if not self._physical_poll_is_current(device, generation, version):
                     continue
@@ -2011,14 +2024,25 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     self._sensor_states.setdefault(device.device_id, {}).update(
                         {key: point_log.get(key) for key in POINT_LOG_KEYS}
                     )
+                elif thb:
+                    previous = self._sensor_states.get(device.device_id, {}).get("sample_time")
+                    stamp = point_log.get("sample_time")
+                    if type(previous) is int and type(stamp) is int and start_time <= stamp < previous <= end_time:
+                        continue
+                    self._sensor_states[device.device_id] = dict(
+                        normalize_climate(device.model_token, point_log, transport="rest")
+                    )
                 elif point_log:
                     self._sensor_states.setdefault(device.device_id, {}).update(
-                        cast("dict[str, object]", point_log)
+                        normalize_climate(device.model_token, point_log, transport="rest")
                     )
             except VivosunResponseError:
-                # A malformed response must not erase the last valid physical reading.
+                if thb and self._physical_poll_is_current(device, generation, version):
+                    self._sensor_states.pop(device.device_id, None)
                 continue
             except Exception:
+                if thb and self._physical_poll_is_current(device, generation, version):
+                    self._sensor_states.pop(device.device_id, None)
                 self._logger.debug(
                     "Failed to fetch point log for device %s", device.name, exc_info=True
                 )
@@ -2166,6 +2190,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 )
         self._route_owners.clear()
         self._subscribed_routes.clear()
+        self._e42ap_reported.clear()
         self._shadow_versions.clear()
         self._invalidate_a22()
         had_pending = bool(self._pending_fields)
@@ -2252,7 +2277,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     self._record_a22_reported(device_id, document, topic)
                     if device is not None and device.device_type == "controller":
                         model = device.model_token
-                        if model == "VSCTL002":
+                        if model == MODEL_E42AP:
+                            self._record_e42ap_reported(device, document, topic)
+                        if model == MODEL_E25:
                             self._record_e25_selection(device_id, document, topic)
                         reported = extract_shadow_reported(document)
                         self._record_reported_spectrum(device_id, document, reported, topic)
@@ -2823,6 +2850,58 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         device_shadow = self._shadow_states.setdefault(device_id, {})
         _deep_merge_mapping(device_shadow, cast("dict[str, object]", state))
 
+    def _record_e42ap_reported(self, device: DeviceInfo, document: dict[str, object], topic: str) -> None:
+        reported = extract_shadow_reported(document)
+        body = document.get("current", document)
+        if reported is None or not isinstance(body, dict):
+            return
+        raw_version = body.get("version")
+        version = raw_version if type(raw_version) is int and raw_version >= 0 else None
+        recovery = self._manual_fact_recovery.get(device.device_id)
+        if recovery is not None:
+            route = device.mqtt_route
+            highest = self._shadow_versions.get(route.thing) if route else None
+            if topic.endswith("/get/accepted"):
+                if version is None or any(
+                    floor is not None and version < floor for floor in (recovery.retired_version, highest)
+                ):
+                    return
+            elif version is None or (
+                (recovery.retired_version is None and recovery.read_version is None)
+                or (recovery.retired_version is not None and version <= recovery.retired_version)
+                or (recovery.read_version is not None and version < recovery.read_version)
+            ):
+                return
+        metadata = body.get("metadata")
+        metadata = metadata.get("reported") if isinstance(metadata, dict) else None
+        full = topic.endswith(("/get/accepted", "/update/documents"))
+        disconnected = reported.get("connected") in (False, 0)
+        now = int(datetime.now(tz=UTC).timestamp())
+        for key in (*E42AP_CONFIGURED_PORTS, *S04_REPORTED_KEYS):
+            if key not in reported and not (full or disconnected):
+                continue
+            entry = (device.device_id, key)
+            previous = self._e42ap_reported.get(entry)
+            provenance = previous[1] if previous else _ReportedFieldProvenance(None, None)
+            leaf = metadata.get(key) if isinstance(metadata, dict) else None
+            raw_stamp = leaf.get("timestamp") if isinstance(leaf, dict) else None
+            stamp = raw_stamp if type(raw_stamp) is int and 0 < raw_stamp <= now else None
+            incoming = _ReportedFieldProvenance(version, stamp)
+            if not _reported_field_is_fresh(
+                previous[1] if previous else None, incoming, topic, version_breaks_timestamp_ties=True,
+            ):
+                continue
+            raw = reported.get(key)
+            value = raw if type(raw) is int and raw >= 0 and not disconnected else None
+            if key == "pLgt" and value is not None and value > S04_LIGHT_MAX:
+                value = None
+            if key in S04_REPORTED_KEYS and stamp is None:
+                value = None
+            self._e42ap_reported[entry] = (value, _ReportedFieldProvenance(
+                version if version is not None else provenance.version,
+                stamp if stamp is not None else provenance.timestamp,
+            ))
+
     def _record_reported_spectrum(
         self, device_id: str, document: dict[str, object], reported: dict[str, object] | None, topic: str
     ) -> None:
@@ -2948,7 +3027,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         return eligible_modes
 
     def _merge_sensor_state(self, device_id: str, state: ChannelSensorState) -> None:
-        self._sensor_states.setdefault(device_id, {}).update(cast("dict[str, object]", state))
+        device = self.get_device(device_id)
+        if device is not None:
+            values = normalize_climate(device.model_token, cast("dict[str, int | None]", state), transport="mqtt")
+            self._sensor_states.setdefault(device_id, {}).update(values)
 
     def _set_shadow_connection_state(self, device_id: str, connected: bool) -> None:
         device_shadow = self._shadow_states.setdefault(device_id, {})
@@ -2957,13 +3039,27 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
     def _build_state_snapshot(self) -> dict[str, object]:
         """Build immutable-ish snapshot consumed by entities."""
         devices_map: dict[str, object] = {d.device_id: d for d in self._devices}
+        sensors = deepcopy(self._sensor_states)
+        now = int(datetime.now(tz=UTC).timestamp())
+        for device in self._devices:
+            if device.model_token == MODEL_THB1:
+                stamp = sensors.get(device.device_id, {}).get("sample_time")
+                if type(stamp) is not int or not now - _POINT_LOG_WINDOW_SECONDS <= stamp <= now:
+                    sensors.pop(device.device_id, None)
         snapshot: dict[str, object] = {
             "devices": devices_map,
             "shadows": deepcopy(self._shadow_states),
-            "sensors": deepcopy(self._sensor_states),
+            "sensors": sensors,
             "mqtt_connected": self.is_mqtt_connected,
         }
         shadows = cast("dict[str, dict[str, object]]", snapshot["shadows"])
+        for (device_id, key), (value, provenance) in self._e42ap_reported.items():
+            stamp = provenance.timestamp
+            if key in S04_REPORTED_KEYS and (stamp is None or not now - _POINT_LOG_WINDOW_SECONDS <= stamp <= now):
+                value = None
+            fields = shadows.setdefault(device_id, {}).setdefault("e42ap_reported", {})
+            if isinstance(fields, dict):
+                fields[key] = value
         for device_id, confirmed in self._confirmed_spectrum.items():
             shadows.setdefault(device_id, {})["confirmed_spectrum"] = {"spec": confirmed}
         for (device_id, channel, field), pending in self._pending_fields.items():

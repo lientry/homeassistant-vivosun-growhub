@@ -188,6 +188,7 @@ def _build_discovered_device_inventory(
                     "name": getattr(candidate, "name", ""),
                     "online": getattr(candidate, "online", False),
                     "device_type": getattr(candidate, "device_type", "unknown"),
+                    "device_group_id": candidate.device_group_id,
                     "scene_id": getattr(candidate, "scene_id", 0),
                     "device_id": device_id,
                     "client_id": client_id,
