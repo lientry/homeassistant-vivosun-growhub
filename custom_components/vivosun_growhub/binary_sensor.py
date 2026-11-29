@@ -9,8 +9,9 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import VivosunCoordinator
+from .devices import MODEL_H05
 from .discovery import watch_devices
-from .entity_helpers import build_device_info, shadow_slice
+from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.device_registry import DeviceInfo
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+    from .models import DeviceInfo as VivosunDeviceInfo
     from .models import RuntimeData
 
 
@@ -35,9 +37,13 @@ async def async_setup_entry(
     if coordinator is None:
         return
 
-    watch_devices(entry, coordinator, async_add_entities, lambda device: [
-        VivosunConnectionBinarySensorEntity(coordinator, device.device_id)
-    ])
+    def factory(device: VivosunDeviceInfo) -> list[BinarySensorEntity]:
+        entities: list[BinarySensorEntity] = [VivosunConnectionBinarySensorEntity(coordinator, device.device_id)]
+        if device.model_token == MODEL_H05:
+            entities.append(VivosunLowWaterBinarySensorEntity(coordinator, device.device_id))
+        return entities
+
+    watch_devices(entry, coordinator, async_add_entities, factory)
 
 
 class VivosunConnectionBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], BinarySensorEntity):  # type: ignore[misc]
@@ -73,3 +79,27 @@ class VivosunConnectionBinarySensorEntity(CoordinatorEntity[VivosunCoordinator],
         if isinstance(connected, bool):
             return connected
         return None
+
+
+class VivosunLowWaterBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], BinarySensorEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_name = "Low Water"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_low_water"
+
+    @property
+    def available(self) -> bool:
+        return is_entity_available(self.coordinator, self._device_id)
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def is_on(self) -> bool | None:
+        warning = shadow_slice(self.coordinator, self._device_id, "hmdf").get("water_warning")
+        return warning if isinstance(warning, bool) else None
