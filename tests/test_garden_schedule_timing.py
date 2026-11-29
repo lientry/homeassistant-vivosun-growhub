@@ -22,7 +22,7 @@ from custom_components.vivosun_growhub.gardens import (
     GardenPlanRead,
     parse_garden_plans,
 )
-from custom_components.vivosun_growhub.models import DeviceInfo
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 from custom_components.vivosun_growhub.sensor import VivosunGardenSensor
 
 if TYPE_CHECKING:
@@ -70,7 +70,7 @@ def _sensor(
     coordinator._garden_inventory = GardenInventory((
         Garden(10, 60, "Garden", zone, (GardenMember("device-a", "thing-a"),)),
     ))
-    device = DeviceInfo("device-a", "thing-a", "topic/a", "Controller", True, 10, "controller")
+    device = DeviceInfo("device-a", 'a', MqttRoute("thing-a", "topic/a"), "Controller", True, 10, "controller")
     coordinator._all_devices = [device]
     coordinator._devices = [device]
     coordinator._garden_reads[10] = _recipe(content, start, time_offset=time_offset)
@@ -273,8 +273,8 @@ async def test_native_ha_invalid_garden_schedule_isolated_and_native_zero_defaul
         Garden(20, 60, "Valid", "UTC", (GardenMember("device-b", None),)),
     ))
     devices = [
-        DeviceInfo("device-a", "thing-a", "topic/a", "Controller A", True, 10, "controller"),
-        DeviceInfo("device-b", "thing-b", "topic/b", "Controller B", True, 20, "controller"),
+        DeviceInfo("device-a", 'a', MqttRoute("thing-a", "topic/a"), "Controller A", True, 10, "controller"),
+        DeviceInfo("device-b", 'b', MqttRoute("thing-b", "topic/b"), "Controller B", True, 20, "controller"),
     ]
     coordinator._devices = devices
     coordinator._all_devices = devices

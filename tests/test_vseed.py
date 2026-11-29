@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.vivosun_growhub.api import VivosunApiClient
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
-from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo, infer_device_type
+from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo, MqttRoute, infer_device_type
 from custom_components.vivosun_growhub.number import VivosunSeedSettingNumber
 from custom_components.vivosun_growhub.select import VivosunSeedStageSelect
 from custom_components.vivosun_growhub.sensor import (
@@ -23,8 +23,8 @@ from custom_components.vivosun_growhub.vseed import command, parse_point_log, re
 
 
 def test_vseed_model_token_overrides_friendly_name() -> None:
-    assert infer_device_type("Seed station", "owner-VSSBS40-abc") == "vseed"
-    assert infer_device_type("Seed station", "owner-UNKNOWN-abc") == "unknown"
+    assert infer_device_type("Seed station", "VSSBS40") == "vseed"
+    assert infer_device_type("Seed station", "UNKNOWN") == "unknown"
 
 
 def test_vseed_scene_less_discovery_only_for_exact_model() -> None:
@@ -44,7 +44,7 @@ async def test_vseed_point_log_omits_scene_id_without_changing_other_models() ->
     api = VivosunApiClient(None)  # type: ignore[arg-type]
     api._request_json = AsyncMock(return_value={"iotDataLogList": []})  # type: ignore[method-assign]
     tokens = AuthTokens("a", "b", "c", "d")
-    device = DeviceInfo("device-1", "id-VSSBS40-1", "thing/1", "Seed", True, 0, "vseed")
+    device = DeviceInfo("device-1", 'VSSBS40', MqttRoute("id-VSSBS40-1", "thing/1"), "Seed", True, 0, "vseed")
     assert await api.get_point_log(tokens, device, start_time=1, end_time=2) == {
         "rTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None,
     }
@@ -53,7 +53,7 @@ async def test_vseed_point_log_omits_scene_id_without_changing_other_models() ->
         "deviceId": "device-1", "startTime": 1, "endTime": 2,
         "reportType": 0, "orderBy": "asc", "timeLevel": "ONE_MINUTE",
     }
-    other = DeviceInfo("device-2", "id-VSCTLY18-1", "thing/2", "Hub", True, 123, "controller")
+    other = DeviceInfo("device-2", 'VSCTLY18', MqttRoute("id-VSCTLY18-1", "thing/2"), "Hub", True, 123, "controller")
     await api.get_point_log(tokens, other, start_time=1, end_time=2)
     assert api._request_json.await_args.kwargs["json_body"]["sceneId"] == 123
 
@@ -111,7 +111,9 @@ def test_vseed_telemetry_entities_use_specific_root_and_dome_channels() -> None:
 
 def _real_coordinator(hass: HomeAssistant) -> VivosunCoordinator:
     coordinator = VivosunCoordinator(hass, object(), email="synthetic@example.test", password="unused")  # type: ignore[arg-type]
-    coordinator._devices = [DeviceInfo("device-1", "id-VSSBS40-1", "thing/1", "Seed", True, 0, "vseed")]
+    coordinator._devices = [
+        DeviceInfo("device-1", "VSSBS40", MqttRoute("id-VSSBS40-1", "thing/1"), "Seed", True, 0, "vseed")
+    ]
     coordinator._all_devices = list(coordinator._devices)
     coordinator._build_topic_maps()
     coordinator.data = coordinator._build_state_snapshot()
@@ -194,7 +196,9 @@ async def test_real_mqtt_ingress_desired_only_initial_seed_is_unknown(hass: Home
 @pytest.mark.asyncio
 async def test_vseed_ingress_change_does_not_modify_controller_desired_fallback(hass: HomeAssistant) -> None:
     coordinator = _real_coordinator(hass)
-    coordinator._devices = [DeviceInfo("device-2", "id-VSCTLY18-1", "thing/2", "Hub", True, 100, "controller")]
+    coordinator._devices = [
+        DeviceInfo("device-2", "VSCTLY18", MqttRoute("id-VSCTLY18-1", "thing/2"), "Hub", True, 100, "controller")
+    ]
     coordinator._build_topic_maps()
     await coordinator._handle_mqtt_publish(
         "$aws/things/id-VSCTLY18-1/shadow/update/accepted",

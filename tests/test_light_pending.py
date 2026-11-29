@@ -10,7 +10,7 @@ import pytest
 
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.light import VivosunLightEntity
-from custom_components.vivosun_growhub.models import DeviceInfo
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -39,8 +39,8 @@ def _setup(hass: HomeAssistant, count: int = 1) -> tuple[VivosunCoordinator, _Lo
     coordinator._devices = [
         DeviceInfo(
             device_id=f"light-{i}",
-            client_id=f"thing-{i}",
-            topic_prefix=f"topic/{i}",
+            model=model_from_client_id(f"thing-{i}"),
+            mqtt_route=MqttRoute(f"thing-{i}", f"topic/{i}"),
             name=f"GrowHub {i}",
             online=True,
             scene_id=66078,
@@ -744,7 +744,7 @@ async def test_standalone_desired_fallback_is_unchanged(hass: HomeAssistant) -> 
     coordinator, mqtt, (light,) = _setup(hass)
     coordinator._devices.append(
         DeviceInfo(
-            device_id="standalone", client_id="thing-standalone", topic_prefix="topic/standalone",
+            device_id="standalone", model='standalone', mqtt_route=MqttRoute("thing-standalone", "topic/standalone"),
             name="AeroStream H05", online=True, scene_id=66090, device_type="humidifier",
         )
     )
@@ -772,7 +772,7 @@ async def test_standalone_heater_desired_only_still_normalizes(hass: HomeAssista
     coordinator, _, _ = _setup(hass)
     coordinator._devices.append(
         DeviceInfo(
-            device_id="heater-1", client_id="thing-heater", topic_prefix="topic/heater",
+            device_id="heater-1", model='heater', mqtt_route=MqttRoute("thing-heater", "topic/heater"),
             name="AeroFlux W70", online=True, scene_id=66091, device_type="heater",
         )
     )

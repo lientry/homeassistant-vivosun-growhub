@@ -12,7 +12,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.garden_topology import GardenTopology, garden_membership
 from custom_components.vivosun_growhub.gardens import Garden, GardenInventory, GardenMember
-from custom_components.vivosun_growhub.models import DeviceInfo
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -26,13 +26,20 @@ def _garden(scene_id: int, name: str, *member_ids: str) -> Garden:
 
 
 def _device(device_id: str, scene_id: int) -> DeviceInfo:
-    return DeviceInfo(device_id, f"thing-{device_id}", f"topic/{device_id}", device_id, True, scene_id,
-                      device_type="controller")
+    return DeviceInfo(
+        device_id,
+        model_from_client_id(f"thing-{device_id}"),
+        MqttRoute(f"thing-{device_id}", f"topic/{device_id}"),
+        device_id,
+        True,
+        scene_id,
+        device_type="controller",
+    )
 
 
 @pytest.mark.parametrize("kind", ["vseed", "curing_box"])
 def test_garden_membership_accepts_devices_without_scene_metadata(kind: str) -> None:
-    device = DeviceInfo("standalone", "thing", "topic", "Standalone", True, 0, kind)
+    device = DeviceInfo("standalone", 'thing', MqttRoute("thing", "topic"), "Standalone", True, 0, kind)
     assert garden_membership(GardenInventory((_garden(10, "Garden", "standalone"),)), [device]) == {"standalone": 10}
 
 

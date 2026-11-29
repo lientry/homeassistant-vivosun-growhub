@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
@@ -15,7 +16,7 @@ from custom_components.vivosun_growhub.exceptions import (
     VivosunConnectionError,
     VivosunResponseError,
 )
-from custom_components.vivosun_growhub.models import AuthTokens
+from custom_components.vivosun_growhub.models import AuthTokens, MqttRoute
 from custom_components.vivosun_growhub.support_capture import SupportCaptureManager
 
 if TYPE_CHECKING:
@@ -276,6 +277,8 @@ async def test_get_devices_maps_grow_group_to_device_info() -> None:
     assert devices[0].online is True
     assert devices[0].scene_id == 1001
     assert devices[0].device_type == "controller"
+    assert devices[0].model == "VSCTLE42A"
+    assert devices[0].mqtt_route == MqttRoute("vivosun-VSCTLE42A-account-device-1", "vivosun/topic/1")
     assert devices[1].device_id == "device-2"
     assert devices[1].online is False
     assert devices[1].scene_id == 1002
@@ -443,6 +446,53 @@ async def test_get_devices_skips_non_iot_entries_without_required_mqtt_fields() 
     assert client.skipped_devices[0]["missing_fields"] == ["sceneId", "clientId", "topicPrefix"]
 
 
+@pytest.mark.parametrize("routing,model,capture", [
+    ({}, "", False),
+    ({"clientId": "vivosun-VSCTLE42A-account-child"}, "VSCTLE42A", True),
+    ({"topicPrefix": "vivosun/topic/child"}, "", False),
+    ({"clientId": "vivosun-VSCTLE42A-account-child", "topicPrefix": "vivosun/+"}, "VSCTLE42A", True),
+])
+async def test_inventory_without_complete_route_can_use_point_log(
+    routing: dict[str, str], model: str, capture: bool, monkeypatch: MonkeyPatch,
+) -> None:
+    api = VivosunApiClient(cast("aiohttp.ClientSession", None))
+    request = AsyncMock(side_effect=[
+        {"deviceGroup": {"GROW": [{
+            "deviceId": "inventory-child",
+            "name": "GrowHub",
+            "scene": {"sceneId": 1001},
+            **routing,
+        }]}},
+        {"iotDataLogList": [{"inTemp": 2345}]},
+    ])
+    monkeypatch.setattr(api, "_request_json", request)
+    devices = await api.get_devices(_valid_tokens())
+    assert len(devices) == 1
+    device = devices[0]
+    assert device.device_id == "inventory-child"
+    assert device.model == model
+    assert device.device_type == "controller"
+    assert device.mqtt_route is None
+    assert device.supports_point_log
+    assert api.skipped_devices == []
+    assert bool(api.capture_devices) is capture
+    if capture:
+        assert api.capture_devices[0].client_id == "vivosun-VSCTLE42A-account-child"
+        assert api.capture_devices[0].topic_prefix == ""
+        assert api.capture_devices[0].missing_fields == ("topicPrefix",)
+    readings = await api.get_point_log(_valid_tokens(), device, start_time=100, end_time=200)
+    assert readings["inTemp"] == 2345
+    assert request.await_args.kwargs["json_body"] == {
+        "sceneId": 1001,
+        "deviceId": "inventory-child",
+        "startTime": 100,
+        "endTime": 200,
+        "reportType": 0,
+        "orderBy": "asc",
+        "timeLevel": "ONE_MINUTE",
+    }
+
+
 async def test_get_devices_tracks_skipped_missing_scene_entry() -> None:
     payload = {
         "code": 0,
@@ -579,14 +629,14 @@ async def test_get_point_log_returns_latest_sensor_snapshot() -> None:
     session = cast("aiohttp.ClientSession", _MockSession(responses=[_MockResponse(status=200, payload=payload)]))
     client = VivosunApiClient(session)
 
-    from custom_components.vivosun_growhub.models import DeviceInfo
+    from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 
     snapshot = await client.get_point_log(
         _valid_tokens(),
         DeviceInfo(
             device_id="device-1",
-            client_id="vivosun-device-1",
-            topic_prefix="topic/1",
+            model='device',
+            mqtt_route=MqttRoute("vivosun-device-1", "topic/1"),
             name="GrowHub A",
             online=True,
             scene_id=66078,
@@ -619,7 +669,7 @@ async def test_get_point_log_returns_latest_sensor_snapshot() -> None:
 async def test_get_point_log_support_capture_keeps_telemetry_without_changing_sensor_parsing(
     capture_active: bool,
 ) -> None:
-    from custom_components.vivosun_growhub.models import DeviceInfo
+    from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
     from custom_components.vivosun_growhub.support_capture import SupportCaptureManager
 
     payload = {
@@ -649,8 +699,8 @@ async def test_get_point_log_support_capture_keeps_telemetry_without_changing_se
     client.set_support_capture(capture)
     device = DeviceInfo(
         device_id="dwc-1",
-        client_id="vivosun-VSCTLY18-account-device-1",
-        topic_prefix="topic/1",
+        model='VSCTLY18',
+        mqtt_route=MqttRoute("vivosun-VSCTLY18-account-device-1", "topic/1"),
         name="VGrow",
         online=True,
         scene_id=66078,
@@ -697,7 +747,7 @@ async def test_get_point_log_support_capture_keeps_telemetry_without_changing_se
 
 
 async def test_get_point_log_capture_records_empty_response_without_stale_telemetry() -> None:
-    from custom_components.vivosun_growhub.models import DeviceInfo
+    from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
     from custom_components.vivosun_growhub.support_capture import SupportCaptureManager
 
     payload = {"success": True, "message": "success", "data": {"iotDataLogList": []}}
@@ -706,7 +756,9 @@ async def test_get_point_log_capture_records_empty_response_without_stale_teleme
     capture = SupportCaptureManager()
     capture.start(max_events=10, devices=[], subscription_topics=[])
     client.set_support_capture(capture)
-    device = DeviceInfo("device-1", "vivosun-VSCTLE42A-account-device", "topic/1", "GrowHub", True, 66078)
+    device = DeviceInfo(
+        "device-1", "VSCTLE42A", MqttRoute("vivosun-VSCTLE42A-account-device", "topic/1"), "GrowHub", True, 66078
+    )
     capture.record_rest_telemetry_result(device.device_id, {"status": "captured", "telemetry": {"inTemp": 2200}})
 
     assert await client.get_point_log(_valid_tokens(), device, start_time=100, end_time=200) == {}
@@ -739,14 +791,14 @@ async def test_get_point_log_returns_e42a_plus_sensor_keys() -> None:
     session = cast("aiohttp.ClientSession", _MockSession(responses=[_MockResponse(status=200, payload=payload)]))
     client = VivosunApiClient(session)
 
-    from custom_components.vivosun_growhub.models import DeviceInfo
+    from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 
     snapshot = await client.get_point_log(
         _valid_tokens(),
         DeviceInfo(
             device_id="device-1",
-            client_id="vivosun-device-1",
-            topic_prefix="topic/1",
+            model='device',
+            mqtt_route=MqttRoute("vivosun-device-1", "topic/1"),
             name="GrowHub A",
             online=True,
             scene_id=66078,
@@ -770,14 +822,14 @@ async def test_get_point_log_empty_list_returns_empty_snapshot() -> None:
     }
     session = cast("aiohttp.ClientSession", _MockSession(responses=[_MockResponse(status=200, payload=payload)]))
     client = VivosunApiClient(session)
-    from custom_components.vivosun_growhub.models import DeviceInfo
+    from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 
     snapshot = await client.get_point_log(
         _valid_tokens(),
         DeviceInfo(
             device_id="device-1",
-            client_id="vivosun-device-1",
-            topic_prefix="topic/1",
+            model='device',
+            mqtt_route=MqttRoute("vivosun-device-1", "topic/1"),
             name="GrowHub A",
             online=True,
             scene_id=66078,
@@ -926,3 +978,87 @@ async def test_stage_info_capture_connection_error_preserves_return() -> None:
     assert capture.snapshot()["stage_info_results"] == [{
         "stage_id": "stage-4", "status": "error", "error_type": "VivosunConnectionError", "truncated": False,
     }]
+
+
+@pytest.mark.parametrize(("client_id", "model"), [
+    ("vivosun--synthetic-account-987-device-654", ""),
+    ("vivosun-VSCTLE42A-synthetic-account-987-device-654", "VSCTLE42A"),
+    ("syntheticaccount987device654", ""),
+    ("VSCTLE42A", "VSCTLE42A"),
+])
+async def test_inventory_model_evidence_stays_separate_from_route(
+    client_id: str, model: str, monkeypatch: MonkeyPatch,
+) -> None:
+    from custom_components.vivosun_growhub.model_metadata import support_capture_model_metadata
+
+    row = {
+        "name": "Tent 1", "clientId": client_id, "topicPrefix": "synthetic/topic",
+        "deviceId": "synthetic-device", "scene": {"sceneId": 12},
+    }
+    api = VivosunApiClient(cast("aiohttp.ClientSession", None))
+    request = AsyncMock(side_effect=[
+        {"deviceGroup": {"GROW": [row, {**row, "deviceId": "skipped", "scene": None}]}},
+        {"iotDataLogList": [{"inTemp": 2345}]},
+        {"iotDataLogList": []},
+    ])
+    monkeypatch.setattr(api, "_request_json", request)
+    capture = SupportCaptureManager()
+    api.set_support_capture(capture)
+    capture.start(max_events=10, devices=[], subscription_topics=[])
+    devices = await api.get_devices(_valid_tokens())
+    assert len(devices) == 1
+    device = devices[0]
+    assert device.model == model
+    assert device.mqtt_route == MqttRoute(client_id, "synthetic/topic")
+    skipped = api.skipped_devices[0]
+    assert skipped["model_token"] == model
+    assert skipped["raw"]["clientId"] != client_id
+    capture.record_model_metadata_result({
+        "client_id": client_id, **support_capture_model_metadata(client_id),
+    })
+    metadata = capture.snapshot()["model_metadata_results"][0]
+    assert metadata["model_code"] == model
+    assert metadata["matched"] is bool(model)
+    assert metadata["client_id"] != client_id
+    await api.get_point_log(_valid_tokens(), device, start_time=100, end_time=200)
+    captured = capture.snapshot()["rest_telemetry_results"][0]
+    assert captured["model_token"] == model
+    assert captured["status"] == "captured"
+    await api.get_point_log(_valid_tokens(), device, start_time=100, end_time=200)
+    empty = capture.snapshot()["rest_telemetry_results"][0]
+    assert empty["model_token"] == model
+    assert empty["status"] == "empty"
+    for summary in (skipped, metadata, capture.snapshot()):
+        assert "synthetic-account-987-device-654" not in str(summary).lower()
+        assert "syntheticaccount987device654" not in str(summary).lower()
+
+
+@pytest.mark.parametrize(("client_id", "model", "kind", "scene"), [
+    ("camera-thing", "thing", "camera", {"sceneId": 12}),
+    ("camera-thing", "thing", "camera", None),
+    ("vivosun-OTHER-controller-123", "OTHER", "controller", {"sceneId": 12}),
+    ("vivosun-VSCTLE42A-account-device", "VSCTLE42A", "controller", {"sceneId": 12}),
+    ("vivosun-VSPLUGA22-controller-123", "VSPLUGA22", "a22", {"sceneId": 12}),
+])
+async def test_inventory_preserves_legacy_type_hints_without_using_route_as_model(
+    client_id: str, model: str, kind: str, scene: dict[str, int] | None, monkeypatch: MonkeyPatch,
+) -> None:
+    api = VivosunApiClient(cast("aiohttp.ClientSession", None))
+    monkeypatch.setattr(api, "_request_json", AsyncMock(return_value={
+        "deviceGroup": {"GROW": [{
+            "deviceId": "synthetic-device", "name": "Tent 1", "clientId": client_id,
+            "topicPrefix": "synthetic/topic", "scene": scene,
+        }]},
+    }))
+    devices = await api.get_devices(_valid_tokens())
+    assert len(devices) == 1
+    device = devices[0]
+    assert device.device_type == kind
+    assert device.model == model
+    if kind == "camera":
+        assert device.mqtt_route is None
+        assert not device.supports_point_log
+        assert api.capture_devices == []
+    else:
+        assert device.mqtt_route == MqttRoute(client_id, "synthetic/topic")
+        assert len(api.capture_devices) == 1

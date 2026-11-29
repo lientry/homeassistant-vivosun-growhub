@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.vivosun_growhub.const import SENSOR_UNAVAILABLE_SENTINEL
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
-from custom_components.vivosun_growhub.models import DeviceInfo
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 from custom_components.vivosun_growhub.select import VivosunSpectrumSelect
 
 if TYPE_CHECKING:
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 def _live_spectrum(hass: HomeAssistant) -> tuple[VivosunCoordinator, VivosunSpectrumSelect]:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
-    coordinator._devices = [DeviceInfo("box", "thing", "topic", "VGrow", True, 1, "controller")]
+    coordinator._devices = [DeviceInfo("box", 'thing', MqttRoute("thing", "topic"), "VGrow", True, 1, "controller")]
     coordinator._build_topic_maps()
     coordinator._mqtt_client = SimpleNamespace(is_connected=True)
     coordinator.async_publish_shadow_update = AsyncMock()
@@ -181,7 +181,7 @@ async def test_unknown_spectrum_preset_rejected_without_publish(hass: HomeAssist
 async def test_desired_ack_and_partial_reports_do_not_confirm_spectrum(hass: HomeAssistant) -> None:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
     coordinator._devices = [
-        DeviceInfo("box-1", "thing-1", "topic/1", "VGrow", True, 1, "controller")
+        DeviceInfo("box-1", '1', MqttRoute("thing-1", "topic/1"), "VGrow", True, 1, "controller")
     ]
     coordinator._build_topic_maps()
     coordinator.data = coordinator._build_state_snapshot()
@@ -212,7 +212,7 @@ async def test_desired_ack_and_partial_reports_do_not_confirm_spectrum(hass: Hom
 
 async def test_desired_only_manual_flags_do_not_enable_commands(hass: HomeAssistant) -> None:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
-    coordinator._devices = [DeviceInfo("box", "thing", "topic", "VGrow", True, 1, "controller")]
+    coordinator._devices = [DeviceInfo("box", 'thing', MqttRoute("thing", "topic"), "VGrow", True, 1, "controller")]
     coordinator._build_topic_maps()
     coordinator._mqtt_client = SimpleNamespace(is_connected=True)
     coordinator.async_publish_shadow_update = AsyncMock()

@@ -25,7 +25,7 @@ from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.fan import VivosunCirculationFanEntity, VivosunDuctFanEntity
 from custom_components.vivosun_growhub.light import VivosunLightEntity
 from custom_components.vivosun_growhub.manual_preferences import ManualPreferences
-from custom_components.vivosun_growhub.models import DeviceInfo
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
 from custom_components.vivosun_growhub.select import VivosunSpectrumSelect
 
 if TYPE_CHECKING:
@@ -51,7 +51,12 @@ class _Mqtt:
 def _devices() -> list[DeviceInfo]:
     return [
         DeviceInfo(
-            f"device-{i}", f"thing-{i}", f"channel-{i}", f"GrowHub {i}", True, 1,
+            f"device-{i}",
+            model_from_client_id(f"thing-{i}"),
+            MqttRoute(f"thing-{i}", f"channel-{i}"),
+            f"GrowHub {i}",
+            True,
+            1,
             "controller",
         )
         for i in (1, 2)

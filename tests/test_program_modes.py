@@ -14,7 +14,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.fan import VivosunCirculationFanEntity
 from custom_components.vivosun_growhub.light import VivosunLightEntity
-from custom_components.vivosun_growhub.models import RuntimeData
+from custom_components.vivosun_growhub.models import MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.select import VivosunLightModeSelect, VivosunSpectrumSelect, async_setup_entry
 from tests.test_fan import _controller_device, _StubCoordinator
 from tests.test_light_pending import _receive, _setup
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 async def test_light_mode_entity_discovery_is_exact_and_has_stable_identity(hass: HomeAssistant) -> None:
     devices = [_controller_device("supported"), replace(
-        _controller_device("legacy"), client_id="vivosun-VSCTL001-legacy",
+        _controller_device("legacy"), model='VSCTL001',
     )]
     coordinator = _StubCoordinator(devices)
     entry = MockConfigEntry(domain=DOMAIN, data={}, options={})
@@ -43,7 +43,13 @@ async def test_light_and_circulation_modes_are_mode_only_with_reported_authority
     hass: HomeAssistant,
 ) -> None:
     coordinator, mqtt, _ = _setup(hass)
-    coordinator._devices = [replace(coordinator._devices[0], client_id="vivosun-VSCTLE42A-test")]
+    coordinator._devices = [
+        replace(
+            coordinator._devices[0],
+            model="VSCTLE42A",
+            mqtt_route=replace(coordinator._devices[0].mqtt_route, thing="vivosun-VSCTLE42A-test"),
+        )
+    ]
     coordinator._build_topic_maps()
     light = VivosunLightModeSelect(coordinator, "light-0")
     fan = VivosunCirculationFanEntity(coordinator, "light-0")
@@ -106,7 +112,13 @@ async def test_light_and_circulation_modes_are_mode_only_with_reported_authority
 
 async def test_mode_latest_intent_rejection_timeout_and_unsupported_models(hass: HomeAssistant) -> None:
     coordinator, mqtt, _ = _setup(hass)
-    coordinator._devices = [replace(coordinator._devices[0], client_id="vivosun-VSCTLE42A-test")]
+    coordinator._devices = [
+        replace(
+            coordinator._devices[0],
+            model="VSCTLE42A",
+            mqtt_route=replace(coordinator._devices[0].mqtt_route, thing="vivosun-VSCTLE42A-test"),
+        )
+    ]
     coordinator._build_topic_maps()
     light = VivosunLightModeSelect(coordinator, "light-0")
     fan = VivosunCirculationFanEntity(coordinator, "light-0")
@@ -156,7 +168,7 @@ async def test_mode_latest_intent_rejection_timeout_and_unsupported_models(hass:
         await coordinator.async_shutdown()
 
     legacy = _StubCoordinator([replace(_controller_device("legacy"),
-                                       client_id="vivosun-VSCTL001-legacy")])
+                                       model='VSCTL001')])
     with pytest.raises(ServiceValidationError):
         await VivosunLightModeSelect(cast("object", legacy), "legacy").async_select_option("Cycle")
     with pytest.raises(ValueError):
@@ -166,7 +178,13 @@ async def test_mode_latest_intent_rejection_timeout_and_unsupported_models(hass:
 
 async def test_raw_light_mode_does_not_track_untokened_level(hass: HomeAssistant) -> None:
     coordinator, mqtt, _ = _setup(hass)
-    coordinator._devices = [replace(coordinator._devices[0], client_id="vivosun-VSCTLE42A-test")]
+    coordinator._devices = [
+        replace(
+            coordinator._devices[0],
+            model="VSCTLE42A",
+            mqtt_route=replace(coordinator._devices[0].mqtt_route, thing="vivosun-VSCTLE42A-test"),
+        )
+    ]
     coordinator._build_topic_maps()
     try:
         await coordinator.async_publish_shadow_update(
@@ -181,7 +199,13 @@ async def test_raw_light_mode_does_not_track_untokened_level(hass: HomeAssistant
 
 async def test_mode_confirmation_is_independent_of_newer_light_output(hass: HomeAssistant) -> None:
     coordinator, mqtt, _ = _setup(hass)
-    coordinator._devices = [replace(coordinator._devices[0], client_id="vivosun-VSCTLE42A-test")]
+    coordinator._devices = [
+        replace(
+            coordinator._devices[0],
+            model="VSCTLE42A",
+            mqtt_route=replace(coordinator._devices[0].mqtt_route, thing="vivosun-VSCTLE42A-test"),
+        )
+    ]
     coordinator._build_topic_maps()
     thing = "vivosun-VSCTLE42A-test"
     mode = VivosunLightModeSelect(coordinator, "light-0")
@@ -213,7 +237,7 @@ async def test_mode_confirmation_is_independent_of_newer_light_output(hass: Home
 async def test_older_get_does_not_authorize_manual_while_mode_is_pending(hass: HomeAssistant) -> None:
     coordinator, mqtt, _ = _setup(hass)
     thing = "vivosun-VSCTLE42A-test"
-    coordinator._devices = [replace(coordinator._devices[0], client_id=thing)]
+    coordinator._devices = [replace(coordinator._devices[0], model="VSCTLE42A", mqtt_route=MqttRoute(thing, "topic/0"))]
     coordinator._build_topic_maps()
     fan = VivosunCirculationFanEntity(coordinator, "light-0")
     try:
@@ -243,7 +267,7 @@ async def test_older_get_does_not_authorize_manual_while_mode_is_pending(hass: H
 async def test_mode_report_without_timestamp_preserves_leaf_order(hass: HomeAssistant) -> None:
     coordinator, _, _ = _setup(hass)
     thing = "vivosun-VSCTLE42A-test"
-    coordinator._devices = [replace(coordinator._devices[0], client_id=thing)]
+    coordinator._devices = [replace(coordinator._devices[0], model="VSCTLE42A", mqtt_route=MqttRoute(thing, "topic/0"))]
     coordinator._build_topic_maps()
     mode = VivosunLightModeSelect(coordinator, "light-0")
     try:
@@ -278,7 +302,7 @@ async def test_spectrum_write_requires_accepted_manual_report(
 ) -> None:
     coordinator, mqtt, _ = _setup(hass)
     thing = "vivosun-VSCTLE42A-test"
-    coordinator._devices = [replace(coordinator._devices[0], client_id=thing)]
+    coordinator._devices = [replace(coordinator._devices[0], model="VSCTLE42A", mqtt_route=MqttRoute(thing, "topic/0"))]
     coordinator._build_topic_maps()
     publish = mqtt.publish = AsyncMock()
     mode = VivosunLightModeSelect(coordinator, "light-0")

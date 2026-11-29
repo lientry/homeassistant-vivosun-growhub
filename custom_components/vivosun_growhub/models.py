@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -19,12 +20,9 @@ class RuntimeData:
 
 
 @dataclass(slots=True, frozen=True)
-class DeviceIdentifiers:
-    """Baseline identifiers for GrowHub devices."""
-
-    device_id: str
-    client_id: str
-    topic_prefix: str
+class MqttRoute:
+    thing: str
+    channel_prefix: str
 
 
 @dataclass(slots=True, frozen=True)
@@ -42,8 +40,8 @@ class DeviceInfo:
     """Device entry parsed from getTotalList endpoint."""
 
     device_id: str
-    client_id: str
-    topic_prefix: str
+    model: str
+    mqtt_route: MqttRoute | None
     name: str
     online: bool
     scene_id: int
@@ -52,11 +50,15 @@ class DeviceInfo:
     camera_password: str | None = None
     supports_point_log: bool = True
 
+    @property
+    def model_token(self) -> str:
+        return self.model.upper()
 
-def infer_device_type(name: str, client_id: str = "") -> str:
+
+def infer_device_type(name: str, model: str = "", *, client_id: str = "") -> str:
     """Infer device type from stable model tokens and friendly-name hints."""
-    combined = f"{name} {client_id}".lower()
-    model_token = client_model_token(client_id)
+    combined = f"{name} {model} {client_id}".lower()
+    model_token = model.upper()
     if model_token == "VSPLUGA10":
         return "a10"
     if model_token == "VSPLUGA22":
@@ -92,11 +94,11 @@ class CaptureDevice:
     missing_fields: tuple[str, ...] = ()
 
 
-def client_model_token(client_id: str) -> str:
+def model_from_client_id(client_id: str) -> str:
     parts = client_id.split("-")
     if len(parts) >= 2:
-        return parts[1].upper()
-    return client_id.upper()
+        return parts[1]
+    return client_id if re.fullmatch(r"VS[A-Z]+[0-9][A-Z0-9]*", client_id, re.IGNORECASE) else ""
 
 
 @dataclass(slots=True, frozen=True)

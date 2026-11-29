@@ -13,7 +13,6 @@ from .const import DOMAIN
 from .coordinator import VivosunCoordinator
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available
-from .models import client_model_token
 from .ports import A22_PORTS
 
 if TYPE_CHECKING:
@@ -36,7 +35,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     watch_devices(entry, coordinator, async_add_entities, lambda device: [
         VivosunA22CycleStart(coordinator, device.device_id, port)
         for port in A22_PORTS
-    ] if client_model_token(device.client_id) == "VSPLUGA22" else [])
+    ] if device.model_token == "VSPLUGA22" else [])
 
 
 class VivosunA22CycleStart(CoordinatorEntity[VivosunCoordinator], TimeEntity):  # type: ignore[misc]

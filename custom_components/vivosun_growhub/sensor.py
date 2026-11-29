@@ -33,7 +33,6 @@ from .coordinator import VivosunCoordinator
 from .discovery import watch_devices, watch_gardens
 from .entity_helpers import build_device_info, is_entity_available, sensor_slice
 from .garden_display import GardenScheduleClock, GardenSelection, garden_stage_clock, select_garden_plan
-from .models import client_model_token
 from .shadow import cfan_shadow_to_percentage, dfan_shadow_to_percentage
 from .vseed import reported_seed
 
@@ -278,7 +277,7 @@ async def async_setup_entry(
                 entities.append(
                     VivosunChannelSensorEntity(coordinator, entry, description, device.device_id)
                 )
-        if client_model_token(device.client_id) == "VSCTLY18":
+        if device.model_token == "VSCTLY18":
             for description in _VGROW_DWC_SENSORS:
                 entities.append(VivosunChannelSensorEntity(coordinator, entry, description, device.device_id))
         return entities

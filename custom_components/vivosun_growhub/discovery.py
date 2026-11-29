@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_call_later
 
-from .models import client_model_token
-
 if TYPE_CHECKING:
     import asyncio
     from collections.abc import Callable, Sequence
@@ -129,7 +127,9 @@ def watch_devices(
         if unloaded:
             return
         for device in devices:
-            if control_platform is not None and client_model_token(device.client_id) == "VSCTL002":
+            if not cameras and device.mqtt_route is None:
+                continue
+            if control_platform is not None and device.model_token == "VSCTL002":
                 retry_e25.pop(device.device_id, None)
                 retry_counts.pop(device.device_id, None)
                 pending_e25[device.device_id] = device

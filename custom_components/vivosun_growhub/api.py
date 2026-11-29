@@ -51,9 +51,10 @@ from .models import (
     AwsIdentity,
     CaptureDevice,
     DeviceInfo,
+    MqttRoute,
     PlanStageInfo,
-    client_model_token,
     infer_device_type,
+    model_from_client_id,
 )
 from .redaction import redact_identifier, sanitize_mapping_for_debug
 from .support_capture import summarize_rest_telemetry
@@ -175,25 +176,24 @@ class VivosunApiClient:
         device_id = self._optional_str(device, "deviceId")
         client_id = self._optional_str(device, "clientId")
         topic_prefix = self._optional_str(device, "topicPrefix")
-        device_type = infer_device_type(name, client_id or "")
+        model = model_from_client_id(client_id or "")
+        device_type = infer_device_type(name, model, client_id=client_id or "")
         scene_id = self._optional_scene_id(device)
-        supports_point_log = device_type not in _NO_POINT_LOG_DEVICE_TYPES and (
-            scene_id is not None or device_type in _NO_SCENE_DEVICE_TYPES
-        )
         camera_username, camera_password = self._extract_camera_credentials(device)
-
-        if device_type == "vseed":
-            # Require safe, exact MQTT routing on scene-less S40 discovery.
-            if client_id is not None and re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", client_id) is None:
-                client_id = None
-            if topic_prefix is not None and (
-                len(topic_prefix) > 512
-                or any(char in topic_prefix for char in ("+", "#", "\x00"))
-            ):
-                topic_prefix = None
 
         if device_type == "unknown" and (camera_username is not None or camera_password is not None):
             device_type = "camera"
+
+        safe_thing = client_id if client_id and re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", client_id) else None
+        safe_prefix = topic_prefix if topic_prefix and len(topic_prefix) <= 512 and not any(
+            char in topic_prefix for char in ("+", "#", "\x00")
+        ) else None
+        route = MqttRoute(safe_thing, safe_prefix) if (
+            device_type != "camera" and safe_thing and safe_prefix
+        ) else None
+        supports_point_log = device_type not in _NO_POINT_LOG_DEVICE_TYPES and (
+            scene_id is not None or device_type in _NO_SCENE_DEVICE_TYPES
+        ) and (route is not None or device_type not in ("unknown", "camera"))
 
         missing_fields: list[str] = []
         if device_id is None:
@@ -204,38 +204,40 @@ class VivosunApiClient:
             and device_type != "camera"
         ):
             missing_fields.append("sceneId")
+        route_fields: list[str] = []
         if device_type != "camera":
-            if client_id is None:
-                missing_fields.append("clientId")
-            if topic_prefix is None:
-                missing_fields.append("topicPrefix")
-        if device_type != "camera" and client_id and re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", client_id):
-            safe_prefix = topic_prefix or ""
-            if any(char in safe_prefix for char in ("+", "#", "\x00")) or len(safe_prefix) > 512:
-                safe_prefix = ""
+            if safe_thing is None:
+                route_fields.append("clientId")
+            if safe_prefix is None:
+                route_fields.append("topicPrefix")
+        if device_type != "camera" and safe_thing:
             self._capture_devices.append(
                 CaptureDevice(
-                    client_id=client_id,
+                    client_id=safe_thing,
                     device_id=device_id or "",
-                    topic_prefix=safe_prefix,
+                    topic_prefix=safe_prefix or "",
                     name=name,
                     device_type=device_type,
-                    missing_fields=tuple(missing_fields),
+                    missing_fields=tuple(missing_fields + route_fields),
                 )
             )
-        if missing_fields:
+        malformed_vseed_route = device_type == "vseed" and (
+            (client_id is not None and safe_thing is None)
+            or (topic_prefix is not None and safe_prefix is None)
+        )
+        if missing_fields or malformed_vseed_route:
             self._track_skipped_device(
                 device,
                 category_key=category_key,
                 index=index,
-                missing_fields=tuple(missing_fields),
+                missing_fields=tuple(missing_fields + route_fields),
             )
             return None
 
         return DeviceInfo(
             device_id=device_id or "",
-            client_id=client_id or "",
-            topic_prefix=topic_prefix or "",
+            model=model,
+            mqtt_route=route,
             name=name,
             online=self._optional_int(device, "onlineStatus", default=0) == 1,
             scene_id=scene_id or 0,
@@ -284,7 +286,7 @@ class VivosunApiClient:
                 "device_group": category_key,
                 "index": index,
                 "available_keys": sorted(str(key) for key in device),
-                "model_token": client_model_token(client_id) if client_id else "",
+                "model_token": model_from_client_id(client_id).upper(),
                 "missing_fields": list(missing_fields),
                 "raw": sanitize_mapping_for_debug(dict(device)),
             }
@@ -353,7 +355,7 @@ class VivosunApiClient:
         if not entries:
             if self._support_capture is not None and self._support_capture.active:
                 self._support_capture.record_rest_telemetry_result(device.device_id, {
-                    "model_token": client_model_token(device.client_id), "status": "empty",
+                    "model_token": device.model_token, "status": "empty",
                 })
             if device.device_type == "vseed":
                 return parse_point_log([], now=end_time)
@@ -368,7 +370,7 @@ class VivosunApiClient:
             self._support_capture.record_rest_telemetry_result(
                 device.device_id,
                 {
-                    "model_token": client_model_token(device.client_id),
+                    "model_token": device.model_token,
                     "status": "captured",
                     **summarize_rest_telemetry(latest),
                 },

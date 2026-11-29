@@ -129,7 +129,13 @@ def test_empty_cycle_block_and_absent_cycle_preserve_sparse_settings(channel: st
 
 async def test_readable_modes_require_genuine_reports_not_desired_fallback(hass: HomeAssistant) -> None:
     coordinator, _, _ = _setup(hass)
-    coordinator._devices = [replace(coordinator._devices[0], client_id="vivosun-VSCTLE42A-test")]
+    coordinator._devices = [
+        replace(
+            coordinator._devices[0],
+            model="VSCTLE42A",
+            mqtt_route=replace(coordinator._devices[0].mqtt_route, thing="vivosun-VSCTLE42A-test"),
+        )
+    ]
     coordinator._build_topic_maps()
     light = VivosunLightEntity(coordinator, "light-0")
     circulation = VivosunCirculationFanEntity(coordinator, "light-0")
@@ -159,7 +165,13 @@ async def test_readable_modes_require_genuine_reports_not_desired_fallback(hass:
 
 async def test_delayed_reported_cycle_cannot_regress_newer_light_setting(hass: HomeAssistant) -> None:
     coordinator, _, _ = _setup(hass)
-    coordinator._devices = [replace(coordinator._devices[0], client_id="vivosun-VSCTLE42A-test")]
+    coordinator._devices = [
+        replace(
+            coordinator._devices[0],
+            model="VSCTLE42A",
+            mqtt_route=replace(coordinator._devices[0].mqtt_route, thing="vivosun-VSCTLE42A-test"),
+        )
+    ]
     coordinator._build_topic_maps()
     light = VivosunLightEntity(coordinator, "light-0")
     try:
@@ -331,7 +343,7 @@ async def test_reported_cycle_clear_and_tombstone_reject_stale_replays(
 
 
 def test_legacy_light_keeps_numeric_mode_without_unverified_label() -> None:
-    legacy = replace(_controller_device("dev-1"), client_id="vivosun-VSCTL001-acc-dev-1")
+    legacy = replace(_controller_device("dev-1"), model='VSCTL001')
     coordinator = _StubCoordinator([legacy])
     coordinator.data = {"shadows": {"dev-1": parse_reported_fragment({"light": {"mode": 1}})}}
     attributes = VivosunLightEntity(cast("object", coordinator), "dev-1").extra_state_attributes
@@ -373,7 +385,7 @@ def test_readout_omits_unknown_and_unproved_wire_fields() -> None:
 
 
 async def test_legacy_auto_collision_and_mode_only_cycle_selection() -> None:
-    legacy = replace(_controller_device("dev-1"), client_id="vivosun-VSCTL001-acc-dev-1")
+    legacy = replace(_controller_device("dev-1"), model='VSCTL001')
     coordinator = _StubCoordinator([legacy])
     coordinator.data = {"shadows": {"dev-1": parse_reported_fragment({
         "dFan": {"mode": 1, "lv": 30, "cycle": {"onDur": 3000, "offDur": 600}},
@@ -403,7 +415,7 @@ async def test_legacy_auto_collision_and_mode_only_cycle_selection() -> None:
 
 
 async def test_legacy_circulation_cycle_remains_read_only() -> None:
-    legacy = replace(_controller_device("dev-1"), client_id="vivosun-VSCTL001-legacy")
+    legacy = replace(_controller_device("dev-1"), model='VSCTL001')
     coordinator = _StubCoordinator([legacy])
     fan = VivosunCirculationFanEntity(cast("object", coordinator), "dev-1")
     assert fan.preset_modes == ["natural_wind"]

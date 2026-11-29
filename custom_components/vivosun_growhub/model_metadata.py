@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from .models import client_model_token
+from .models import model_from_client_id
 
 _MODEL_METADATA_BY_TOKEN: dict[str, dict[str, object]] = {
     "VSPLUGA10": {
@@ -215,7 +215,7 @@ _MODEL_METADATA_BY_TOKEN: dict[str, dict[str, object]] = {
 
 def support_capture_model_metadata(client_id: str) -> dict[str, Any]:
     """Return a diagnostics-safe metadata summary for the device model token."""
-    model_token = client_model_token(client_id)
+    model_token = model_from_client_id(client_id).upper()
     metadata = _MODEL_METADATA_BY_TOKEN.get(model_token)
     result: dict[str, Any] = {
         "model_code": model_token,

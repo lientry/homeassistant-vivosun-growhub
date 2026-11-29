@@ -15,7 +15,6 @@ from .const import DOMAIN, H09_MODE_AUTO, H09_MODE_MANUAL, MODE_AUTO, MODE_MANUA
 from .coordinator import VivosunCoordinator
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, sensor_slice, shadow_slice
-from .models import client_model_token
 from .shadow import (
     build_dhmdf_on_payload,
     build_dhmdf_target_payload,
@@ -61,7 +60,7 @@ async def async_setup_entry(
         if device.device_type == "humidifier":
             entity_type = (
                 VivosunH09HumidifierEntity
-                if client_model_token(device.client_id) == "VSHUMH09"
+                if device.model_token == "VSHUMH09"
                 else VivosunHumidifierEntity
             )
             return [entity_type(coordinator, device.device_id)]

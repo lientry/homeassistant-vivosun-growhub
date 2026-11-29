@@ -6,8 +6,6 @@ from typing import TYPE_CHECKING, Literal
 
 from homeassistant.exceptions import ServiceValidationError
 
-from .models import client_model_token
-
 if TYPE_CHECKING:
     from .coordinator import VivosunCoordinator
     from .models import DeviceInfo
@@ -26,7 +24,7 @@ def selected_controls(device: DeviceInfo, selection: int | None) -> frozenset[Co
     """Keep other controller models' existing controls; E25 needs reported proof."""
     if device.device_type != "controller":
         return frozenset()
-    if client_model_token(device.client_id) == "VSCTL002":
+    if device.model_token == "VSCTL002":
         return E25_TERMINALS.get(selection, frozenset()) if type(selection) is int else frozenset()
     return frozenset({"light", "cFan", "dFan"})
 
@@ -36,7 +34,7 @@ def control_is_selected(coordinator: VivosunCoordinator, device_id: str, control
     device = coordinator.get_device(device_id)
     if device is None or device.device_type != "controller":
         return False
-    if client_model_token(device.client_id) != "VSCTL002":
+    if device.model_token != "VSCTL002":
         return True
     return control in coordinator.selected_controls(device_id)
 
@@ -45,7 +43,7 @@ def supports_local_program_mode(coordinator: VivosunCoordinator, device_id: str,
     """Allow only independently proven E42A light/circulation mode writes."""
     device = coordinator.get_device(device_id)
     return bool(control in ("light", "cFan") and device
-                and client_model_token(device.client_id) == "VSCTLE42A"
+                and device.model_token == "VSCTLE42A"
                 and control_is_selected(coordinator, device_id, control))
 
 

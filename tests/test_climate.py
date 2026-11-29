@@ -23,7 +23,7 @@ from custom_components.vivosun_growhub.climate import (
     async_setup_entry,
 )
 from custom_components.vivosun_growhub.const import DOMAIN, MODE_AUTO, MODE_MANUAL
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.shadow import (
     build_heat_mode_payload,
     build_heat_on_payload,
@@ -46,8 +46,8 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         self.data: dict[str, object] = {}
         self._device = DeviceInfo(
             device_id=_DEV_ID,
-            client_id="vivosun-VSHEATW70-acc-heater-1",
-            topic_prefix="prefix/heater",
+            model='VSHEATW70',
+            mqtt_route=MqttRoute("vivosun-VSHEATW70-acc-heater-1", "prefix/heater"),
             name="AeroFlux W70",
             online=True,
             scene_id=66078,
@@ -195,8 +195,8 @@ async def test_c08_cooling_climate_from_captured_shadow(hass: HomeAssistant) -> 
     coordinator = _StubCoordinator()
     coordinator._device = DeviceInfo(
         device_id=_DEV_ID,
-        client_id="vivosun-VSACA08-acc-device-1",
-        topic_prefix="prefix/ac",
+        model='VSACA08',
+        mqtt_route=MqttRoute("vivosun-VSACA08-acc-device-1", "prefix/ac"),
         name="AeroLush C08",
         online=True,
         scene_id=66078,
@@ -286,7 +286,13 @@ async def test_native_platform_climate_display_and_service_convert_exactly_once(
     coordinator = _StubCoordinator()
     if device_type == "air_conditioner":
         coordinator._device = DeviceInfo(
-            _DEV_ID, "vivosun-VSACA08-acc-device-1", "prefix/ac", "AeroLush C08", True, 66078, device_type,
+            _DEV_ID,
+            "VSACA08",
+            MqttRoute("vivosun-VSACA08-acc-device-1", "prefix/ac"),
+            "AeroLush C08",
+            True,
+            66078,
+            device_type,
         )
         coordinator.data = {
             "shadows": {_DEV_ID: {"aircd": {
@@ -382,7 +388,7 @@ async def test_native_service_rejects_out_of_range_before_publishing(
     else:
         coordinator.data = {"shadows": {_DEV_ID: {"aircd": {"min_target_temp": 1950}}}}
         coordinator._device = DeviceInfo(
-            _DEV_ID, "vivosun-VSACA08-acc-device-1", "prefix/ac", "AeroLush C08", True, 66078,
+            _DEV_ID, 'VSACA08', MqttRoute("vivosun-VSACA08-acc-device-1", "prefix/ac"), "AeroLush C08", True, 66078,
             "air_conditioner",
         )
         entity = VivosunAirConditionerClimateEntity(

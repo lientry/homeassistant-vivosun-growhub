@@ -17,7 +17,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub import sensor as sensor_module
 from custom_components.vivosun_growhub.const import DOMAIN
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData, model_from_client_id
 from custom_components.vivosun_growhub.sensor import (
     VivosunChannelSensorEntity,
     async_setup_entry,
@@ -40,8 +40,8 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         self.data: dict[str, object] = {}
         self._device = DeviceInfo(
             device_id=_DEV_ID,
-            client_id=client_id,
-            topic_prefix="prefix",
+            model=model_from_client_id(client_id),
+            mqtt_route=MqttRoute(client_id, "prefix"),
             name="GrowHub",
             online=True,
             scene_id=66078,

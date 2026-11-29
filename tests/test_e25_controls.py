@@ -27,16 +27,20 @@ from custom_components.vivosun_growhub.fan import (
 )
 from custom_components.vivosun_growhub.light import VivosunLightEntity
 from custom_components.vivosun_growhub.light import async_setup_entry as setup_light
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from homeassistant.core import HomeAssistant
 
-DEVICE = DeviceInfo("e25-one", "vivosun-VSCTL002-acc-e25-one", "prefix/e25", "E25", True, 0, "controller")
-E42A = DeviceInfo("e42-one", "vivosun-VSCTLE42A-acc-e42-one", "prefix/e42", "E42A", True, 0, "controller")
-TOPIC = f"$aws/things/{DEVICE.client_id}/shadow/"
+DEVICE = DeviceInfo(
+    "e25-one", "VSCTL002", MqttRoute("vivosun-VSCTL002-acc-e25-one", "prefix/e25"), "E25", True, 0, "controller"
+)
+E42A = DeviceInfo(
+    "e42-one", "VSCTLE42A", MqttRoute("vivosun-VSCTLE42A-acc-e42-one", "prefix/e42"), "E42A", True, 0, "controller"
+)
+TOPIC = f"$aws/things/{DEVICE.mqtt_route.thing}/shadow/"
 OPTIONS = {
     2: frozenset({"light", "cFan"}),
     4: frozenset({"cFan"}),

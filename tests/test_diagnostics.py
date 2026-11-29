@@ -10,7 +10,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import CONF_CAMERA_IPS, DOMAIN, OPTION_SUPPORT_CAPTURE_ENABLED
 from custom_components.vivosun_growhub.diagnostics import async_get_config_entry_diagnostics
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.support_capture import (
     SupportCaptureManager,
     summarize_rest_telemetry,
@@ -25,8 +25,8 @@ class _CoordinatorStub:
     def __init__(self) -> None:
         self.device = DeviceInfo(
             device_id="device-123456",
-            client_id="vivosun-VSCTLE42A-account-device-123456",
-            topic_prefix="vivosun/user/123456/device/123456",
+            model='VSCTLE42A',
+            mqtt_route=MqttRoute("vivosun-VSCTLE42A-account-device-123456", "vivosun/user/123456/device/123456"),
             name="GrowHub A",
             online=True,
             scene_id=66078,
@@ -41,8 +41,8 @@ class _CoordinatorStub:
         self.camera_devices = [
             DeviceInfo(
                 device_id="camera-654321",
-                client_id="",
-                topic_prefix="",
+                model='',
+                mqtt_route=None,
                 name="GrowCam C4",
                 online=True,
                 scene_id=66079,
@@ -232,8 +232,8 @@ async def test_diagnostics_reports_identifier_collisions(
     coordinator = _CoordinatorStub()
     duplicate = DeviceInfo(
         device_id="device-other",
-        client_id=coordinator.device.client_id,
-        topic_prefix=coordinator.device.topic_prefix,
+        model=coordinator.device.model,
+        mqtt_route=coordinator.device.mqtt_route,
         name="GrowHub Duplicate",
         online=True,
         scene_id=66080,

@@ -23,13 +23,16 @@ def build_device_info(coordinator: VivosunCoordinator, device_id: str) -> Device
         identifiers={(DOMAIN, device.device_id)},
         name=device.name,
         manufacturer="VIVOSUN",
-        model=_model_from_client_id(device.client_id),
+        model=device.model,
     )
 
 
 def is_entity_available(coordinator: VivosunCoordinator, device_id: str) -> bool:
     """Return availability based on MQTT state and per-device shadow connectivity."""
     if not coordinator.is_mqtt_connected:
+        return False
+    device = coordinator.get_device(device_id)
+    if device is None or device.mqtt_route is None:
         return False
 
     data = coordinator.data
@@ -119,10 +122,3 @@ def cycle_attributes(channel: str, state: Mapping[str, object]) -> dict[str, obj
                 if speed is not None:
                     values[label] = speed
     return {"cycle_settings": values} if values else {}
-
-
-def _model_from_client_id(client_id: str) -> str:
-    parts = client_id.split("-")
-    if len(parts) >= 2 and parts[1]:
-        return parts[1]
-    return client_id

@@ -20,8 +20,8 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         self.camera_devices = [
             DeviceInfo(
                 device_id="camera-1",
-                client_id="",
-                topic_prefix="",
+                model='',
+                mqtt_route=None,
                 name="GrowCam C4",
                 online=True,
                 scene_id=1001,
@@ -35,8 +35,8 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
 def _second_camera() -> DeviceInfo:
     return DeviceInfo(
         device_id="camera-2",
-        client_id="",
-        topic_prefix="",
+        model='',
+        mqtt_route=None,
         name="GrowCam C4 Tent 2",
         online=True,
         scene_id=1002,
@@ -123,8 +123,8 @@ async def test_camera_stream_source_quotes_credentials() -> None:
     entity = VivosunGrowCamEntity(
         device=DeviceInfo(
             device_id="camera-1",
-            client_id="",
-            topic_prefix="",
+            model='',
+            mqtt_route=None,
             name="GrowCam C4",
             online=True,
             scene_id=1001,
@@ -142,8 +142,8 @@ async def test_camera_entity_unavailable_without_credentials() -> None:
     entity = VivosunGrowCamEntity(
         device=DeviceInfo(
             device_id="camera-1",
-            client_id="",
-            topic_prefix="",
+            model='',
+            mqtt_route=None,
             name="GrowCam C4",
             online=True,
             scene_id=1001,
