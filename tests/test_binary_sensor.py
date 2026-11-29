@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
+import pytest
 from discovery_stubs import DiscoveryCoordinatorStub
-from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.binary_sensor import VivosunConnectionBinarySensorEntity, async_setup_entry
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
+from custom_components.vivosun_growhub.shadow import parse_shadow_document
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -19,16 +21,16 @@ _DEV_ID = "dev-1"
 
 
 class _StubCoordinator(DiscoveryCoordinatorStub):
-    def __init__(self) -> None:
+    def __init__(self, model: str = "VSCTLE42A", device_type: str = "controller") -> None:
         self.data: dict[str, object] = {}
         self._device = DeviceInfo(
             device_id=_DEV_ID,
-            model='VSCTLE42A',
-            mqtt_route=MqttRoute("vivosun-VSCTLE42A-acc-dev-1", "prefix"),
+            model=model,
+            mqtt_route=MqttRoute(f"vivosun-{model}-acc-dev-1", "prefix"),
             name="GrowHub",
             online=True,
             scene_id=66078,
-            device_type="controller",
+            device_type=device_type,
         )
         self.is_mqtt_connected = True
 
@@ -65,6 +67,43 @@ async def test_binary_sensor_setup_creates_one_entity(hass: HomeAssistant) -> No
 
     assert len(added) == 1
     assert added[0].unique_id == f"vivosun_growhub_{_DEV_ID}_connected"
+
+
+@pytest.mark.parametrize("model", ["VSHUMH05", "VSHUMH05X", "VSHUMH09", "VSCTLY18"])
+async def test_low_water_binary_sensor_is_h05_only(hass: HomeAssistant, model: str) -> None:
+    coordinator = _StubCoordinator(model, "controller" if model == "VSCTLY18" else "humidifier")
+    entry = MockConfigEntry(domain=DOMAIN, title="t", data={})
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(
+        entry_id=entry.entry_id, coordinator=cast("object", coordinator)
+    )
+
+    added: list[BinarySensorEntity] = []
+    await async_setup_entry(hass, entry, added.extend)
+    assert [entity.unique_id for entity in added] == (
+        ["vivosun_growhub_dev-1_connected", "vivosun_growhub_dev-1_low_water"]
+        if model == "VSHUMH05" else ["vivosun_growhub_dev-1_connected"]
+    )
+    if model != "VSHUMH05":
+        return
+
+    low_water = added[1]
+    assert low_water.name == "Low Water"
+    assert low_water.device_class == BinarySensorDeviceClass.PROBLEM
+    assert low_water.device_info["identifiers"] == {(DOMAIN, _DEV_ID)}
+
+    for hmdf, expected in (({"mode": 2}, None), ({"waterWarn": 1}, True), ({"waterWarn": 0}, False)):
+        coordinator.data = {
+            "shadows": {_DEV_ID: parse_shadow_document({"state": {"reported": {"hmdf": hmdf}}})},
+            "sensors": {_DEV_ID: {"waterLv": 20000, "pHumi": 6065}},
+        }
+        assert low_water.available is True
+        assert low_water.is_on is expected
+
+    coordinator.data = {"shadows": {_DEV_ID: {"connection": {"connected": False}}}}
+    assert low_water.available is False
+    coordinator.data = {}
+    coordinator.is_mqtt_connected = False
+    assert low_water.available is False
 
 
 async def test_binary_sensor_connected_mapping_and_device_class() -> None:

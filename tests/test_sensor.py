@@ -587,8 +587,11 @@ def test_compute_recipe_device_schedule_air_conditioner(monkeypatch: MonkeyPatch
     assert sensor_module._recipe_device_label("air_conditioner", info) == "Cooling"
 
 
-async def test_sensor_setup_creates_probe_sensors_for_humidifier(hass: HomeAssistant) -> None:
-    coordinator = _StubCoordinator(device_type="humidifier")
+@pytest.mark.parametrize("model,has_water_level", [("VSHUMH05", False), ("VSHUMH05X", True), ("VSHUMH09", True)])
+async def test_sensor_setup_creates_probe_sensors_for_humidifier(
+    hass: HomeAssistant, model: str, has_water_level: bool,
+) -> None:
+    coordinator = _StubCoordinator(device_type="humidifier", client_id=f"vivosun-{model}-acc-dev-1")
     entry = MockConfigEntry(domain=DOMAIN, title="t", data={})
     runtime = RuntimeData(entry_id=entry.entry_id, coordinator=cast("object", coordinator))
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
@@ -600,14 +603,15 @@ async def test_sensor_setup_creates_probe_sensors_for_humidifier(hass: HomeAssis
 
     await async_setup_entry(hass, entry, _add)
 
-    assert len(added) == 5
-    assert {entity.unique_id for entity in added} == {
+    expected = {
         f"vivosun_growhub_{_DEV_ID}_pTemp",
         f"vivosun_growhub_{_DEV_ID}_pHumi",
         f"vivosun_growhub_{_DEV_ID}_pVpd",
-        f"vivosun_growhub_{_DEV_ID}_waterLv",
         f"vivosun_growhub_{_DEV_ID}_coreTemp",
     }
+    if has_water_level:
+        expected.add(f"vivosun_growhub_{_DEV_ID}_waterLv")
+    assert {entity.unique_id for entity in added} == expected
 
 
 async def test_sensor_setup_creates_probe_sensors_for_dehumidifier(hass: HomeAssistant) -> None:
@@ -632,8 +636,8 @@ async def test_sensor_setup_creates_probe_sensors_for_dehumidifier(hass: HomeAss
 
 
 async def test_sensor_water_level_scales_raw_value(hass: HomeAssistant) -> None:
-    coordinator = _StubCoordinator(device_type="humidifier")
-    coordinator.data = {"sensors": {_DEV_ID: {"waterLv": 20000}}}
+    coordinator = _StubCoordinator(device_type="humidifier", client_id="vivosun-VSHUMH09-acc-dev-1")
+    coordinator.data = {"sensors": {_DEV_ID: {"waterLv": 42750}}}
 
     entry = MockConfigEntry(domain=DOMAIN, title="t", data={})
     runtime = RuntimeData(entry_id=entry.entry_id, coordinator=cast("object", coordinator))
@@ -646,7 +650,7 @@ async def test_sensor_water_level_scales_raw_value(hass: HomeAssistant) -> None:
 
     await async_setup_entry(hass, entry, _add)
     water_level = next(e for e in added if e.unique_id.endswith("_waterLv"))
-    assert water_level.native_value == 20.0
+    assert water_level.native_value == 42.75
     assert water_level.native_unit_of_measurement == PERCENTAGE
 
 
