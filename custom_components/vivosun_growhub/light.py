@@ -9,7 +9,7 @@ from homeassistant.helpers.entity_platform import async_get_current_platform
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, LIGHT_MIN_BRIGHTNESS
-from .controls import control_is_selected, require_selected_control
+from .controls import control_is_selected, controller_modes, mode_name, require_selected_control
 from .coordinator import VivosunCoordinator
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, cycle_attributes, is_entity_available, shadow_slice
@@ -93,9 +93,10 @@ class VivosunLightEntity(CoordinatorEntity[VivosunCoordinator], LightEntity):  #
 
         mode = light.get("mode")
         device = self.coordinator.get_device(self._device_id)
-        if device and device.model_token == "VSCTLE42A":
+        modes = controller_modes(device, "light")
+        if modes:
             reported = self.coordinator.reported_operation_mode(self._device_id, "light")
-            attributes["operation_mode"] = {0: "manual", 1: "cycle"}.get(reported) if reported is not None else None
+            attributes["operation_mode"] = mode_name(modes, reported)
         elif type(mode) is int:
             attributes["mode"] = mode
         attributes.update(cycle_attributes("light", light))

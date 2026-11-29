@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from discovery_stubs import DiscoveryCoordinatorStub
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -17,6 +18,11 @@ from custom_components.vivosun_growhub.select import (
     VivosunSpectrumSelect,
     async_setup_entry,
 )
+
+
+@pytest.fixture(autouse=True)
+def select_platform(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.select.async_get_current_platform", MagicMock)
 
 
 async def test_spectrum_requires_opt_in(hass: HomeAssistant) -> None:
@@ -109,7 +115,6 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         )
         self.is_mqtt_connected = True
         self.async_publish_shadow_update = AsyncMock()
-        self.manual_restore_allowed = Mock(return_value=True)
 
     @property
     def device(self) -> DeviceInfo:

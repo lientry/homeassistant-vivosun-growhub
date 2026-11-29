@@ -21,7 +21,6 @@ from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, Runt
 from custom_components.vivosun_growhub.shadow import (
     build_cfan_level_payload,
     build_cfan_oscillate_payload,
-    build_dfan_auto_mode_payload,
     build_dfan_auto_threshold_payload,
     build_dfan_level_payload,
     parse_shadow_document,
@@ -253,7 +252,7 @@ async def test_duct_fan_state_and_commands() -> None:
     coordinator.async_publish_shadow_update.reset_mock()
     await entity.async_set_preset_mode("manual")
     coordinator.async_publish_shadow_update.assert_awaited_once_with(
-        build_dfan_auto_mode_payload(False), device_id=_DEV_ID
+        {"state": {"desired": {"dFan": {"mode": 0}}}}, device_id=_DEV_ID
     )
 
     coordinator.async_publish_shadow_update.reset_mock()
@@ -292,7 +291,7 @@ async def test_duct_fan_auto_turn_on_preserves_preset_and_legacy_mode() -> None:
         device_id=_DEV_ID,
     )
 
-    legacy = replace(_controller_device(_DEV_ID), model='VSCTL001')
+    legacy = replace(_controller_device(_DEV_ID), model="VSCTLY18")
     old_coordinator = _StubCoordinator([legacy])
     old_coordinator.data = {"shadows": {_DEV_ID: {"dFan": {"level": 60, "mode": 0}}}}
     await _make_dfan(old_coordinator).async_turn_on(preset_mode="auto")
@@ -315,6 +314,12 @@ async def test_duct_fan_auto_turn_on_preserves_preset_and_legacy_mode() -> None:
         ("VSCTL001", 2, None, None),
         ("VSCTL001", 99, None, None),
         ("VSCTL001", None, None, None),
+        ("VSCTL002", 1, "cycle", "cycle"),
+        ("VSCTL002", 2, "auto", "auto"),
+        ("VSCTLE42AP", 1, "cycle", "cycle"),
+        ("VSCTLE42AP", 2, "auto", "auto"),
+        ("VSCTLY18", 1, "auto", "auto"),
+        ("VSCTLY18", 2, None, None),
     ],
 )
 async def test_duct_reported_operation_is_model_specific_and_read_only(
@@ -322,9 +327,12 @@ async def test_duct_reported_operation_is_model_specific_and_read_only(
 ) -> None:
     device = replace(_controller_device(_DEV_ID), model=model_from_client_id(f"vivosun-{model}-acc-dev-1"))
     coordinator = _StubCoordinator([device])
+    if model == "VSCTL002":
+        coordinator.selected_controls = lambda _device_id: frozenset({"dFan"})
     reported = {"lv": 0}
     if mode is not None:
         reported["mode"] = mode
+    coordinator._reported_modes[(_DEV_ID, "dFan")] = mode
     coordinator.data = {"shadows": {_DEV_ID: parse_shadow_document({
         "state": {"reported": {"dFan": reported}},
     })}}
@@ -332,11 +340,11 @@ async def test_duct_reported_operation_is_model_specific_and_read_only(
 
     assert fan.extra_state_attributes["operation_mode"] == operation
     assert fan.preset_mode == preset
-    assert fan.preset_modes == (["manual", "auto", "cycle"] if model == "VSCTLE42A"
-                                else ["manual", "auto"])
+    programs = model in ("VSCTL002", "VSCTLE42A", "VSCTLE42AP")
+    assert fan.preset_modes == (["manual", "auto", "cycle"] if programs else ["manual", "auto"])
     if operation == "auto":
         assert fan.is_on
-    if model == "VSCTLE42A":
+    if programs:
         await fan.async_set_preset_mode("cycle")
         coordinator.async_publish_shadow_update.assert_awaited_once_with(
             {"state": {"desired": {"dFan": {"mode": 1}}}}, device_id=_DEV_ID,

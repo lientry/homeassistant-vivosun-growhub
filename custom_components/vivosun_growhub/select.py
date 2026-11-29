@@ -9,11 +9,13 @@ from typing import TYPE_CHECKING, cast
 from homeassistant.components.select import SelectEntity
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.entity_platform import async_get_current_platform
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, OPTION_SPECTRUM_CONTROLLERS
-from .controls import require_selected_control, supports_local_program_mode
+from .const import DOMAIN, MODE_CYCLE, MODE_MANUAL, OPTION_SPECTRUM_CONTROLLERS
+from .controls import control_is_selected, controller_modes, mode_name, require_selected_control, selected_modes
 from .coordinator import VivosunCoordinator
+from .devices import MODEL_E25
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 from .ports import A22_PORTS
@@ -70,18 +72,18 @@ async def async_setup_entry(
         if device.device_type == "vseed":
             return [VivosunSeedStageSelect(coordinator, device.device_id)]
         result: list[SelectEntity] = []
-        if supports_local_program_mode(coordinator, device.device_id, "light"):
+        if selected_modes(coordinator, device.device_id, "light"):
             result.append(VivosunLightModeSelect(coordinator, device.device_id))
-        if (device.device_type == "controller"
+        if (control_is_selected(coordinator, device.device_id, "light")
                 and device.device_id in entry.options.get(OPTION_SPECTRUM_CONTROLLERS, [])):
             result.append(VivosunSpectrumSelect(coordinator, device.device_id))
         return result
 
-    watch_devices(entry, coordinator, async_add_entities, factory)
+    watch_devices(entry, coordinator, async_add_entities, factory, control_platform=async_get_current_platform())
 
 
 class VivosunLightModeSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity):  # type: ignore[misc]
-    """Select the saved E42A light program without writing its settings or level."""
+    """Select the saved light program without writing its settings or level."""
 
     _attr_has_entity_name = True
     _attr_name = "Grow Light Mode"
@@ -89,7 +91,8 @@ class VivosunLightModeSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity
     def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
         super().__init__(coordinator)
         self._device_id = device_id
-        self._attr_options = ["Manual", "Cycle"]
+        modes = controller_modes(coordinator.get_device(device_id), "light")
+        self._attr_options = [name.capitalize() for name in modes]
         self._attr_unique_id = f"vivosun_growhub_{device_id}_light_mode"
 
     @property
@@ -99,21 +102,24 @@ class VivosunLightModeSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity
     @property
     def available(self) -> bool:
         return (is_entity_available(self.coordinator, self._device_id)
-                and supports_local_program_mode(self.coordinator, self._device_id, "light"))
+                and bool(selected_modes(self.coordinator, self._device_id, "light")))
 
     @property
     def current_option(self) -> str | None:
         mode = self.coordinator.reported_operation_mode(self._device_id, "light")
-        return self._attr_options[mode] if type(mode) is int and mode in (0, 1) else None
+        name = mode_name(selected_modes(self.coordinator, self._device_id, "light"), mode)
+        return name.capitalize() if name is not None else None
 
     async def async_select_option(self, option: str) -> None:
         require_selected_control(self.coordinator, self._device_id, "light")
-        if not supports_local_program_mode(self.coordinator, self._device_id, "light"):
-            raise ServiceValidationError("Light program modes are not verified for this controller")
+        modes = selected_modes(self.coordinator, self._device_id, "light")
         if option not in self._attr_options:
             raise ServiceValidationError("Unsupported light program mode")
+        code = modes.get(option.lower())
+        if code is None:
+            raise ServiceValidationError("Light program modes are not supported for this controller")
         await self.coordinator.async_publish_shadow_update(
-            build_light_mode_payload(self._attr_options.index(option)),
+            build_light_mode_payload(code),
             device_id=self._device_id,
         )
 
@@ -174,7 +180,8 @@ class VivosunSpectrumSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity)
 
     @property
     def available(self) -> bool:
-        return is_entity_available(self.coordinator, self._device_id)
+        return (is_entity_available(self.coordinator, self._device_id)
+                and control_is_selected(self.coordinator, self._device_id, "light"))
 
     @property
     def current_option(self) -> str | None:
@@ -187,10 +194,13 @@ class VivosunSpectrumSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity)
             raise ServiceValidationError(f"Unknown spectrum preset: {option}")
         if not self.available:
             raise HomeAssistantError("Spectrum controller is unavailable")
-        if not self.coordinator.manual_restore_allowed(self._device_id, "light"):
-            raise ServiceValidationError("Spectrum requires reported manual mode with no active plan")
+        mode = self.coordinator.reported_unplanned_mode(self._device_id, "light")
+        device = self.coordinator.get_device(self._device_id)
+        cycle = mode == MODE_CYCLE and device is not None and device.model_token == MODEL_E25
+        if mode != MODE_MANUAL and not cycle:
+            raise ServiceValidationError("Spectrum requires manual mode or supported Cycle with no active plan")
         await self.coordinator.async_publish_shadow_update(
-            build_light_spectrum_payload(SPECTRUM_PRESETS[option]), device_id=self._device_id, qos=1
+            build_light_spectrum_payload(SPECTRUM_PRESETS[option], cycle=cycle), device_id=self._device_id, qos=1
         )
 
 

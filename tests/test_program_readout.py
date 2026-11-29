@@ -33,7 +33,7 @@ def test_genuine_stored_programs_are_readable_without_guessing_phase() -> None:
         }, "auto": {"tMax": 2800, "hMax": 7800, "lvMin": 30, "lvMax": 100}},
     }
     coordinator = _StubCoordinator()
-    coordinator._reported_modes = {("dev-1", "light"): 1, ("dev-1", "cFan"): 1}
+    coordinator._reported_modes = {("dev-1", "light"): 1, ("dev-1", "cFan"): 1, ("dev-1", "dFan"): 1}
     coordinator.data = {"shadows": {"dev-1": parse_reported_fragment(reported)}}
     light = VivosunLightEntity(cast("object", coordinator), "dev-1")
     circulation = VivosunCirculationFanEntity(cast("object", coordinator), "dev-1")
@@ -342,9 +342,9 @@ async def test_reported_cycle_clear_and_tombstone_reject_stale_replays(
         await coordinator.async_shutdown()
 
 
-def test_legacy_light_keeps_numeric_mode_without_unverified_label() -> None:
-    legacy = replace(_controller_device("dev-1"), model='VSCTL001')
-    coordinator = _StubCoordinator([legacy])
+def test_unsupported_light_keeps_numeric_mode_without_unverified_label() -> None:
+    unsupported = replace(_controller_device("dev-1"), model='VSCTLY18')
+    coordinator = _StubCoordinator([unsupported])
     coordinator.data = {"shadows": {"dev-1": parse_reported_fragment({"light": {"mode": 1}})}}
     attributes = VivosunLightEntity(cast("object", coordinator), "dev-1").extra_state_attributes
     assert attributes == {"mode": 1, "spectrum": None}
@@ -385,7 +385,7 @@ def test_readout_omits_unknown_and_unproved_wire_fields() -> None:
 
 
 async def test_legacy_auto_collision_and_mode_only_cycle_selection() -> None:
-    legacy = replace(_controller_device("dev-1"), model='VSCTL001')
+    legacy = replace(_controller_device("dev-1"), model="VSCTLY18")
     coordinator = _StubCoordinator([legacy])
     coordinator.data = {"shadows": {"dev-1": parse_reported_fragment({
         "dFan": {"mode": 1, "lv": 30, "cycle": {"onDur": 3000, "offDur": 600}},
@@ -414,9 +414,9 @@ async def test_legacy_auto_collision_and_mode_only_cycle_selection() -> None:
     coordinator.async_publish_shadow_update.assert_not_awaited()
 
 
-async def test_legacy_circulation_cycle_remains_read_only() -> None:
-    legacy = replace(_controller_device("dev-1"), model='VSCTL001')
-    coordinator = _StubCoordinator([legacy])
+async def test_unsupported_circulation_cycle_remains_read_only() -> None:
+    unsupported = replace(_controller_device("dev-1"), model='VSCTLY18')
+    coordinator = _StubCoordinator([unsupported])
     fan = VivosunCirculationFanEntity(cast("object", coordinator), "dev-1")
     assert fan.preset_modes == ["natural_wind"]
     with pytest.raises(ValueError):

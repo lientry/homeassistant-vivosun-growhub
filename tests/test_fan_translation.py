@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -97,6 +98,7 @@ async def test_native_select_controls_preserve_service_options(
     hass: HomeAssistant, enable_custom_integrations: None,
 ) -> None:
     coordinator, _, _ = _setup(hass)
+    coordinator._devices = [replace(coordinator._devices[0], model="VSCTLE42A")]
     mode = VivosunLightModeSelect(coordinator, "light-0")
     spectrum = VivosunSpectrumSelect(coordinator, "light-0")
     assert mode.entity_category is None

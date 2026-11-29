@@ -19,14 +19,34 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
-def _live_spectrum(hass: HomeAssistant) -> tuple[VivosunCoordinator, VivosunSpectrumSelect]:
+def _live_spectrum(hass: HomeAssistant, model: str = "VSCTLY18") -> tuple[VivosunCoordinator, VivosunSpectrumSelect]:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
-    coordinator._devices = [DeviceInfo("box", 'thing', MqttRoute("thing", "topic"), "VGrow", True, 1, "controller")]
+    coordinator._devices = [DeviceInfo("box", model, MqttRoute("thing", "topic"), "Controller", True, 1, "controller")]
     coordinator._build_topic_maps()
     coordinator._mqtt_client = SimpleNamespace(is_connected=True)
     coordinator.async_publish_shadow_update = AsyncMock()
     coordinator.data = coordinator._build_state_snapshot()
     return coordinator, VivosunSpectrumSelect(coordinator, "box")
+
+
+async def test_e25_cycle_spectrum_respects_reported_plan(hass: HomeAssistant) -> None:
+    coordinator, spectrum = _live_spectrum(hass, "VSCTL002")
+    await coordinator._handle_mqtt_publish("$aws/things/thing/shadow/get/accepted", json.dumps({
+        "version": 816, "state": {"reported": {"ctrlTyp": 2, "light": {
+            "mode": 1, "inPlan": 0, "spec": 20, "cycle": {"spec": 20, "lv": 100, "onDur": 64800, "offDur": 21600},
+        }}},
+    }).encode(), 1)
+    await spectrum.async_select_option("Vegetative")
+    coordinator.async_publish_shadow_update.assert_awaited_once_with(
+        {"state": {"desired": {"light": {"cycle": {"spec": 50}}}}}, device_id="box", qos=1,
+    )
+    assert spectrum.current_option == "Seedling"
+    await _report(coordinator, "update/accepted", 817, {"spec": 50, "inPlan": 1})
+    assert spectrum.current_option == "Vegetative"
+    assert coordinator.reported_operation_mode("box", "light") == 1
+    with pytest.raises(ServiceValidationError, match="no active plan"):
+        await spectrum.async_select_option("Bloom")
+    assert coordinator.async_publish_shadow_update.await_count == 1
 
 
 async def _report(
