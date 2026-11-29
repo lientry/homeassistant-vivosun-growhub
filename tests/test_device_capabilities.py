@@ -31,8 +31,8 @@ _CONTROLLER = (*_INSIDE, *_OUTSIDE, "coreTemp", "rssi")
 
 
 @pytest.mark.parametrize(("model", "display_name", "expected_type", "channels"), [
-    pytest.param("VSPLUGA10", "GrowHub controller", "a10", (), id="a10-model-beats-controller-name"),
-    pytest.param("vspluga22", "GrowHub controller", "a22", _PROBE, id="a22-model-beats-controller-name"),
+    pytest.param("VSPLUGA10", "GrowHub controller", "outlet", (), id="a10-model-beats-controller-name"),
+    pytest.param("vspluga22", "GrowHub controller", "outlet", _PROBE, id="a22-model-beats-controller-name"),
     pytest.param("VSACA08", "GrowHub controller", "air_conditioner", _PROBE, id="c08-model-beats-controller-name"),
     pytest.param(
         "VSSBS40", "GrowHub controller", "vseed", ("rTemp", *_PROBE, "seed_current_light_intensity"),

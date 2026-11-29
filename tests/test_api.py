@@ -1040,7 +1040,7 @@ async def test_inventory_model_evidence_stays_separate_from_route(
     ("camera-thing", "", "camera", None),
     ("vivosun-OTHER-controller-123", "", "controller", {"sceneId": 12}),
     ("vivosun-VSCTLE42A-account-device", "VSCTLE42A", "controller", {"sceneId": 12}),
-    ("vivosun-VSPLUGA22-controller-123", "VSPLUGA22", "a22", {"sceneId": 12}),
+    ("vivosun-VSPLUGA22-controller-123", "VSPLUGA22", "outlet", {"sceneId": 12}),
 ])
 async def test_inventory_preserves_legacy_type_hints_without_using_route_as_model(
     client_id: str, model: str, kind: str, scene: dict[str, int] | None, monkeypatch: MonkeyPatch,

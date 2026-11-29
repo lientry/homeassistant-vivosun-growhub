@@ -11,6 +11,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .a22 import a22_offset_to_time, a22_time_to_offset
 from .const import DOMAIN
 from .coordinator import VivosunCoordinator
+from .devices import MODEL_A22
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available
 from .ports import A22_PORTS
@@ -35,7 +36,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     coordinator = runtime.coordinator
     watch_devices(entry, coordinator, async_add_entities, lambda device: (
         [VivosunA22CycleStart(coordinator, device.device_id, port) for port in A22_PORTS]
-        if device.model_token == "VSPLUGA22" else
+        if device.model_token == MODEL_A22 else
         [VivosunX42LightStart(coordinator, device.device_id)] if is_x42(device) else []
     ))
 

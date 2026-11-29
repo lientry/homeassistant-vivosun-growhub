@@ -5,27 +5,21 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from .models import model_from_client_id
+from .devices import MODEL_A10, MODEL_A22, OUTLET, model_from_client_id
 
 _MODEL_METADATA_BY_TOKEN: dict[str, dict[str, object]] = {
-    "VSPLUGA10": {
+    MODEL_A10: {
         "default_name": "GrowHub A10",
-        "device_type": "a10",
+        "device_type": OUTLET,
         "comm_mode_list": ["MQTT"],
         "data_upload_groups": [],
     },
-    "VSPLUGA22": {
+    MODEL_A22: {
         "default_name": "GrowHub A22",
-        "device_type": "a22",
+        "device_type": OUTLET,
         "comm_mode_list": ["MQTT"],
-        "data_upload_groups": [
-            {
-                "group_name": "Probe",
-                "group_type": "CLIMATE",
-                "shadow_channel": 0,
-                "data_keys": ["pTemp", "pHumi", "pVpd"],
-            }
-        ],
+        "data_upload_groups": [{"group_name": "Probe", "group_type": "CLIMATE",
+                                "shadow_channel": 0, "data_keys": ["pTemp", "pHumi", "pVpd"]}],
     },
     "VSCBC80": {
         "default_name": "VCure C80",

@@ -22,7 +22,7 @@ from .controls import (
     selected_modes,
 )
 from .coordinator import VivosunCoordinator
-from .devices import MODEL_E25
+from .devices import MODEL_A22, MODEL_E25
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 from .ports import A22_PORTS
@@ -73,7 +73,7 @@ async def async_setup_entry(
     if coordinator is None:
         return
     def factory(device: VivosunDeviceInfo) -> list[SelectEntity]:
-        if device.model_token == "VSPLUGA22":
+        if device.model_token == MODEL_A22:
             return [VivosunA22ModeSelect(coordinator, device.device_id, port) for port in A22_PORTS]
         if device.device_type == "curing_box":
             return [VivosunCureModeSelect(coordinator, device.device_id)]

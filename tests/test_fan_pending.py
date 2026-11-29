@@ -11,8 +11,9 @@ import pytest
 from homeassistant.helpers.entity_platform import EntityPlatform
 from homeassistant.setup import async_setup_component
 
+from custom_components.vivosun_growhub.devices import model_from_client_id
 from custom_components.vivosun_growhub.fan import VivosunCirculationFanEntity, VivosunDuctFanEntity
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 from custom_components.vivosun_growhub.shadow import dfan_shadow_to_percentage, parse_shadow_document
 from tests.test_light_pending import _receive, _setup
 

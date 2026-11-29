@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -25,6 +26,7 @@ from .const import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+MODEL_A10 = "VSPLUGA10"
 MODEL_A22 = "VSPLUGA22"
 MODEL_E25 = "VSCTL002"
 MODEL_E42 = "VSCTL001"
@@ -36,10 +38,19 @@ MODEL_H05 = "VSHUMH05"
 MODEL_THB1 = "VSTHB1"
 MODEL_W70 = "VSHTW70"
 MODEL_W72 = "VSHTW72"
+STATE_HEATER_MODELS = frozenset({MODEL_W70, MODEL_W72})
+THB1_GROUP = 6
 S04_LIGHT_MAX = 4096
 S04_REPORTED_KEYS = frozenset({"pCo2", "pLgt"})
-THB1_GROUP = 6
-THB1_DIAGNOSTICS = frozenset({"bat", "brssi"})
+OUTLET = "outlet"
+
+_EXACT_MODEL_TYPES: dict[str, str] = {
+    MODEL_A10: OUTLET,
+    MODEL_A22: OUTLET,
+    "VSSBS40": "vseed",
+    "VSACA08": "air_conditioner",
+    MODEL_THB1: "aerolab",
+}
 
 _PROBE = frozenset({SENSOR_KEY_PROBE_TEMP, SENSOR_KEY_PROBE_HUMI, SENSOR_KEY_PROBE_VPD})
 _BUILTIN = frozenset({SENSOR_KEY_BOX_TEMP, SENSOR_KEY_BOX_HUMI, SENSOR_KEY_BOX_VPD})
@@ -60,7 +71,7 @@ _SENSORS_BY_MODEL = {
     MODEL_A22: _PROBE,
     MODEL_E25: _DIAGNOSTICS,
     MODEL_H05: _SENSORS_BY_TYPE["humidifier"] - {SENSOR_KEY_WATER_LEVEL},
-    MODEL_THB1: _PROBE | _BUILTIN | THB1_DIAGNOSTICS,
+    MODEL_THB1: _PROBE | _BUILTIN | {"bat", "brssi"},
 }
 
 
@@ -80,19 +91,19 @@ class ClimateSource:
 
 
 _CLIMATE_QUANTITIES = {"Temp": "temperature", "Humi": "humidity", "Vpd": "vpd"}
-_E42_CLIMATE = (
+_INSIDE_OUTSIDE_CLIMATE = (
     ClimateSource("probe", "in", ("in", "p"), ("in", "p")),
     ClimateSource("built_in", "out", ("out", "b"), ("out", "b")),
 )
-_E42AP_CLIMATE = (
+_PROBE_BUILTIN_CLIMATE = (
     ClimateSource("probe", "in", ("p", "in"), ("p", "in")),
     ClimateSource("built_in", "out", ("b", "out"), ("b", "out")),
 )
 _CLIMATE_SOURCES: dict[str, tuple[ClimateSource, ...]] = {
-    MODEL_E42: _E42_CLIMATE,
-    MODEL_E42A: _E42_CLIMATE,
-    MODEL_E42AP: _E42AP_CLIMATE,
-    MODEL_X42: _E42AP_CLIMATE,
+    MODEL_E42: _INSIDE_OUTSIDE_CLIMATE,
+    MODEL_E42A: _INSIDE_OUTSIDE_CLIMATE,
+    MODEL_E42AP: _PROBE_BUILTIN_CLIMATE,
+    MODEL_X42: _PROBE_BUILTIN_CLIMATE,
     MODEL_THB1: (
         ClimateSource("probe", "p", ("p",), ("p",)),
         ClimateSource("built_in", "b", ("b",), ("b",)),
@@ -130,3 +141,30 @@ def normalize_climate(
 
 def sensor_keys(device_type: str, model_token: str) -> frozenset[str]:
     return _SENSORS_BY_MODEL.get(model_token, _SENSORS_BY_TYPE.get(device_type, frozenset()))
+
+
+def infer_device_type(name: str, model: str = "", *, client_id: str = "") -> str:
+    """Infer device type from stable model tokens and friendly-name hints."""
+    combined = f"{name} {model} {client_id}".lower()
+    model_token = model.upper()
+    if model_token in _EXACT_MODEL_TYPES:
+        return _EXACT_MODEL_TYPES[model_token]
+    if model_token.startswith("VSCTL") or "growhub" in combined or "controller" in combined:
+        return "controller"
+    if model_token.startswith("VSDRY") or "aerodrain" in combined or "dehumidifier" in combined:
+        return "dehumidifier"
+    if model_token.startswith(("VSHMD", "VSHUM")) or "aerostream" in combined or "humidifier" in combined:
+        return "humidifier"
+    if model_token.startswith("VSHT") or "aeroflux" in combined or "heater" in combined:
+        return "heater"
+    if "growcam" in combined or "camera" in combined:
+        return "camera"
+    if model_token.startswith("VSCB") or "vcure" in combined:
+        return "curing_box"
+    return "unknown"
+
+
+def model_from_client_id(client_id: str) -> str:
+    parts = client_id.split("-")
+    candidate = parts[1] if len(parts) >= 2 else client_id
+    return candidate if re.fullmatch(r"VS[A-Z]+[0-9][A-Z0-9]*", candidate, re.IGNORECASE) else ""

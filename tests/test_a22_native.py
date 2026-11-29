@@ -52,7 +52,7 @@ def _setup(hass: HomeAssistant) -> tuple[VivosunCoordinator, _Mqtt]:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
     coordinator._devices = [
         DeviceInfo(
-            "a22-1", "VSPLUGA22", MqttRoute("vivosun-VSPLUGA22-test", "a22/topic"), "GrowHub A22", True, 42, "a22"
+            "a22-1", "VSPLUGA22", MqttRoute("vivosun-VSPLUGA22-test", "a22/topic"), "GrowHub A22", True, 42, "outlet"
         ),
         DeviceInfo(
             "vgrow-1", "VSCTLY18", MqttRoute("vivosun-VSCTLY18-test", "vgrow/topic"), "VGrow", True, 42, "controller"
@@ -208,7 +208,7 @@ async def test_a22_platforms_follow_later_discovery_without_a10_leakage(
         await setup_times(hass, entry, times.extend)
         assert not selects and not numbers and not times
         coordinator._devices = [DeviceInfo(
-            "a10-1", 'VSPLUGA10', MqttRoute("vivosun-VSPLUGA10-test", "a10/topic"), "GrowHub A10", True, 42, "a10",
+            "a10-1", 'VSPLUGA10', MqttRoute("vivosun-VSPLUGA10-test", "a10/topic"), "GrowHub A10", True, 42, "outlet",
         ), *devices]
         for callback, cameras_only in tuple(coordinator._device_listeners):
             assert not cameras_only

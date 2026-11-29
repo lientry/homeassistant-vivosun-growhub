@@ -9,7 +9,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import VivosunCoordinator
-from .devices import MODEL_H05, MODEL_X42
+from .devices import MODEL_H05
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 from .x42 import watch_accessory
@@ -42,13 +42,11 @@ async def async_setup_entry(
         entities: list[BinarySensorEntity] = [VivosunConnectionBinarySensorEntity(coordinator, device.device_id)]
         if device.model_token == MODEL_H05:
             entities.append(VivosunLowWaterBinarySensorEntity(coordinator, device.device_id))
-        if device.model_token == MODEL_X42 and device.mqtt_route is not None:
-            entities.append(VivosunAIModeBinarySensorEntity(coordinator, device.device_id))
         return entities
 
     watch_devices(entry, coordinator, async_add_entities, factory)
     watch_accessory(entry, coordinator, async_add_entities, "hmdf", lambda device_id: [
-        VivosunX42LowWater(coordinator, device_id),
+        VivosunLowWaterBinarySensorEntity(coordinator, device_id, paired=True),
     ])
 
 
@@ -92,13 +90,16 @@ class VivosunLowWaterBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], B
     _attr_name = "Low Water"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
 
-    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str, *, paired: bool = False) -> None:
         super().__init__(coordinator)
         self._device_id = device_id
+        self._paired = paired
         self._attr_unique_id = f"vivosun_growhub_{device_id}_low_water"
 
     @property
     def available(self) -> bool:
+        if self._paired:
+            return self.coordinator.x42_paired(self._device_id, "hmdf")
         return is_entity_available(self.coordinator, self._device_id)
 
     @property
@@ -107,38 +108,8 @@ class VivosunLowWaterBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], B
 
     @property
     def is_on(self) -> bool | None:
+        if self._paired:
+            raw = self.coordinator.x42_value(self._device_id, ("hmdf", "waterWarn"))
+            return raw == 32 if raw in (0, 32) else None
         warning = shadow_slice(self.coordinator, self._device_id, "hmdf").get("water_warning")
         return warning if isinstance(warning, bool) else None
-
-
-class VivosunAIModeBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], BinarySensorEntity):  # type: ignore[misc]
-    _attr_has_entity_name = True
-    _attr_name = "AI Mode"
-
-    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
-        super().__init__(coordinator)
-        self._device_id = device_id
-        self._attr_unique_id = f"vivosun_growhub_{device_id}_ai_mode"
-
-    @property
-    def available(self) -> bool:
-        return is_entity_available(self.coordinator, self._device_id)
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        return build_device_info(self.coordinator, self._device_id)
-
-    @property
-    def is_on(self) -> bool | None:
-        return self.coordinator.x42_ai_active(self._device_id)
-
-
-class VivosunX42LowWater(VivosunLowWaterBinarySensorEntity):
-    @property
-    def available(self) -> bool:
-        return self.coordinator.x42_paired(self._device_id, "hmdf")
-
-    @property
-    def is_on(self) -> bool | None:
-        raw = self.coordinator.x42_value(self._device_id, ("hmdf", "waterWarn"))
-        return raw == 32 if raw in (0, 32) else None

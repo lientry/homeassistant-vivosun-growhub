@@ -22,10 +22,11 @@ from custom_components.vivosun_growhub.const import (
     OPTION_CFAN_OSCILLATION_CONTROLLERS,
 )
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
+from custom_components.vivosun_growhub.devices import model_from_client_id
 from custom_components.vivosun_growhub.fan import VivosunCirculationFanEntity, VivosunDuctFanEntity
 from custom_components.vivosun_growhub.light import VivosunLightEntity
 from custom_components.vivosun_growhub.manual_preferences import ManualPreferences
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 from custom_components.vivosun_growhub.select import VivosunSpectrumSelect
 
 if TYPE_CHECKING:

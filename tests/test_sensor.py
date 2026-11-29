@@ -18,7 +18,8 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.vivosun_growhub import sensor as sensor_module
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData, model_from_client_id
+from custom_components.vivosun_growhub.devices import model_from_client_id
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.sensor import (
     VivosunChannelSensorEntity,
     async_setup_entry,

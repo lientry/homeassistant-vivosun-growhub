@@ -12,12 +12,13 @@ from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN, OPTION_CFAN_OSCILLATION_CONTROLLERS
+from custom_components.vivosun_growhub.devices import model_from_client_id
 from custom_components.vivosun_growhub.fan import (
     VivosunCirculationFanEntity,
     VivosunDuctFanEntity,
     async_setup_entry,
 )
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData, model_from_client_id
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.shadow import (
     build_cfan_level_payload,
     build_cfan_oscillate_payload,

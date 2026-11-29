@@ -80,17 +80,6 @@ TEMPERATURE_PATHS = frozenset({
     *(path for path, setting in WRITE_SETTINGS.items() if setting.unit == "°C"),
     *(("heat", field) for field in ("minTemp", "maxTemp", "tStep")),
 })
-REPORT_PATHS: frozenset[Path] = frozenset({
-    ("tUnit",), ("algo", "target", "tarVD"), ("algo", "target", "tarVN"),
-    *WRITE_SETTINGS,
-    *(("heat", key) for key in ("lv", "mode", "inPlan", "pause", "paStat", "lvMax", "tStep",
-                                "vpdSwit", "tVpd", "minTemp", "maxTemp", "vpdStep", "timeStep")),
-    *(("hmdf", key) for key in ("lv", "mode", "inPlan", "waterWarn", "paStat")),
-    *(("hmdf", "auto", key) for key in ("lvOn", "tVpd", "maxHumi", "vpdSwit", "range")),
-    *(("hmdf", "cycle", key) for key in ("lvOn", "lvOff", "tOffset", "onDur", "offDur")),
-    *(("hmdf", "timer", key) for key in ("setTime", "lvOn", "startTime")),
-})
-
 ACCESSORY_SETTINGS: dict[Accessory, dict[str, tuple[Path, int]]] = {
     "heat": {
         "target_temperature": (("tTemp",), 100),
@@ -124,19 +113,25 @@ ACCESSORY_SETTINGS: dict[Accessory, dict[str, tuple[Path, int]]] = {
 }
 
 
+REPORT_PATHS: frozenset[Path] = frozenset({
+    ("tUnit",), ("algo", "target", "tarVD"), ("algo", "target", "tarVN"),
+    *WRITE_SETTINGS,
+    *((accessory, *path) for accessory, settings in ACCESSORY_SETTINGS.items() for path, _ in settings.values()),
+    *((accessory, key) for accessory in PRODUCTS for key in ("lv", "mode", "inPlan", "paStat")),
+    ("hmdf", "auto", "range"),
+})
+
+
 def accessory_attributes(coordinator: VivosunCoordinator, device_id: str, accessory: Accessory) -> dict[str, object]:
     if not coordinator.x42_paired(device_id, accessory):
         return {}
     attrs: dict[str, object] = {}
-    celsius = coordinator.x42_value(device_id, ("tUnit",)) == 0
     fields = {
         **ACCESSORY_SETTINGS[accessory],
         "in_plan": (("inPlan",), 1),
         "pause_status": (("paStat",), 1),
     }
     for label, (path, scale) in fields.items():
-        if "temperature" in label and not celsius:
-            continue
         value = coordinator.x42_value(device_id, (accessory, *path))
         if value is not None:
             attrs[label] = value if scale == 1 else value / scale

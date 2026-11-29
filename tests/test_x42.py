@@ -7,17 +7,13 @@ import pytest
 from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.vivosun_growhub.binary_sensor import (
-    VivosunAIModeBinarySensorEntity,
-)
-from custom_components.vivosun_growhub.binary_sensor import (
-    async_setup_entry as setup_binary_sensor,
-)
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.fan import VivosunCirculationFanEntity, VivosunDuctFanEntity
 from custom_components.vivosun_growhub.models import RuntimeData
 from custom_components.vivosun_growhub.select import VivosunLightModeSelect
 from custom_components.vivosun_growhub.select import async_setup_entry as setup_select
+from custom_components.vivosun_growhub.switch import VivosunX42AISwitch
+from custom_components.vivosun_growhub.switch import async_setup_entry as setup_switch
 from tests.test_light_pending import _LocalMqtt, _receive, _setup
 
 if TYPE_CHECKING:
@@ -33,13 +29,13 @@ async def test_x42_discovery_and_presets_remain_visible_with_ai(
     monkeypatch.setattr("custom_components.vivosun_growhub.select.async_get_current_platform", MagicMock)
     added: list[object] = []
     try:
-        await setup_binary_sensor(hass, entry, added.extend)
+        await setup_switch(hass, entry, added.extend)
         await setup_select(hass, entry, added.extend)
-        ai, = [entity for entity in added if isinstance(entity, VivosunAIModeBinarySensorEntity)]
+        ai, = [entity for entity in added if isinstance(entity, VivosunX42AISwitch)]
         mode, = [entity for entity in added if isinstance(entity, VivosunLightModeSelect)]
         cfan = VivosunCirculationFanEntity(coordinator, "light-0")
         duct = VivosunDuctFanEntity(coordinator, "light-0")
-        assert ai.unique_id == "vivosun_growhub_light-0_ai_mode"
+        assert ai.unique_id == "vivosun_growhub_light-0_ai_control"
         assert ai.is_on is None
         assert mode.options == ["Manual", "Cycle"]
         assert cfan.preset_modes == ["manual", "cycle", "natural_wind"]
@@ -71,7 +67,7 @@ async def test_x42_discovery_and_presets_remain_visible_with_ai(
 
 async def test_x42_reported_modes_and_literal_writes(hass: HomeAssistant) -> None:
     coordinator, mqtt, (light,) = _setup(hass, model="VSCTLX42")
-    ai = VivosunAIModeBinarySensorEntity(coordinator, "light-0")
+    ai = VivosunX42AISwitch(coordinator, "light-0")
     mode = VivosunLightModeSelect(coordinator, "light-0")
     cfan = VivosunCirculationFanEntity(coordinator, "light-0")
     duct = VivosunDuctFanEntity(coordinator, "light-0")
@@ -119,7 +115,7 @@ async def test_x42_reported_modes_and_literal_writes(hass: HomeAssistant) -> Non
 @pytest.mark.parametrize("invalid", [None, False, True, "0", -1, 2])
 async def test_x42_invalid_ai_state_is_unknown_not_off(hass: HomeAssistant, invalid: object) -> None:
     coordinator, mqtt, _ = _setup(hass, model="VSCTLX42")
-    ai = VivosunAIModeBinarySensorEntity(coordinator, "light-0")
+    ai = VivosunX42AISwitch(coordinator, "light-0")
     duct = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
@@ -146,7 +142,7 @@ async def test_x42_invalid_ai_state_is_unknown_not_off(hass: HomeAssistant, inva
 
 async def test_x42_ai_state_recovery_requires_current_report(hass: HomeAssistant) -> None:
     coordinator, _, _ = _setup(hass, model="VSCTLX42")
-    ai = VivosunAIModeBinarySensorEntity(coordinator, "light-0")
+    ai = VivosunX42AISwitch(coordinator, "light-0")
     duct = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {

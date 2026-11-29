@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
+from custom_components.vivosun_growhub.devices import model_from_client_id
 from custom_components.vivosun_growhub.light import VivosunLightEntity
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 
 if TYPE_CHECKING:
     from collections.abc import Callable

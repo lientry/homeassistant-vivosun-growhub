@@ -9,7 +9,8 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.vivosun_growhub.api import VivosunApiClient
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
-from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo, MqttRoute, infer_device_type
+from custom_components.vivosun_growhub.devices import infer_device_type
+from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo, MqttRoute
 from custom_components.vivosun_growhub.number import VivosunSeedSettingNumber
 from custom_components.vivosun_growhub.select import VivosunSeedStageSelect
 from custom_components.vivosun_growhub.sensor import (

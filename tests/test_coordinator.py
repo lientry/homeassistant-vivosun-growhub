@@ -33,6 +33,7 @@ from custom_components.vivosun_growhub.const import (
     TOPIC_SHADOW_UPDATE_ACCEPTED,
 )
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
+from custom_components.vivosun_growhub.devices import model_from_client_id
 from custom_components.vivosun_growhub.diagnostics import async_get_config_entry_diagnostics
 from custom_components.vivosun_growhub.exceptions import (
     VivosunAuthError,
@@ -55,7 +56,6 @@ from custom_components.vivosun_growhub.models import (
     DeviceInfo,
     MqttRoute,
     RuntimeData,
-    model_from_client_id,
 )
 from custom_components.vivosun_growhub.mqtt_client import MQTTConnectionError
 from custom_components.vivosun_growhub.redaction import redact_topic
