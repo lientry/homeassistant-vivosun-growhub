@@ -13,7 +13,14 @@ from homeassistant.helpers.entity_platform import async_get_current_platform
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, MODE_CYCLE, MODE_MANUAL, OPTION_SPECTRUM_CONTROLLERS
-from .controls import control_is_selected, controller_modes, mode_name, require_selected_control, selected_modes
+from .controls import (
+    control_is_selected,
+    controller_modes,
+    mode_name,
+    require_normal_preset,
+    require_selected_control,
+    selected_modes,
+)
 from .coordinator import VivosunCoordinator
 from .devices import MODEL_E25
 from .discovery import watch_devices
@@ -118,6 +125,7 @@ class VivosunLightModeSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity
         code = modes.get(option.lower())
         if code is None:
             raise ServiceValidationError("Light program modes are not supported for this controller")
+        require_normal_preset(self.coordinator, self._device_id)
         await self.coordinator.async_publish_shadow_update(
             build_light_mode_payload(code),
             device_id=self._device_id,

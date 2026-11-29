@@ -164,7 +164,7 @@ async def test_unsupported_unknown_and_disconnected_commands_fail_closed(hass: H
         await coordinator.async_shutdown()
 
 
-async def test_native_platforms_include_all_ports_without_vgrow_controls(
+async def test_native_platforms_include_all_ports_without_vgrow_port_controls(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("custom_components.vivosun_growhub.select.async_get_current_platform", MagicMock)
@@ -181,9 +181,11 @@ async def test_native_platforms_include_all_ports_without_vgrow_controls(
         assert len([item for item in selects if isinstance(item, VivosunA22ModeSelect)]) == 4
         assert len([item for item in numbers if isinstance(item, VivosunA22Number)]) == 24
         assert len([item for item in times if isinstance(item, VivosunA22CycleStart)]) == 4
-        assert all("vgrow-1" not in item.unique_id for item in (*selects, *numbers, *times))
-        assert len({item.unique_id for item in (*selects, *numbers, *times)}) == 32
-        assert len({str(item.device_info["identifiers"]) for item in (*selects, *numbers, *times)}) == 1
+        assert [item.unique_id for item in (*selects, *numbers, *times) if "vgrow-1" in item.unique_id] == [
+            "vivosun_growhub_vgrow-1_light_mode",
+        ]
+        assert len({item.unique_id for item in (*selects, *numbers, *times)}) == 33
+        assert len({str(item.device_info["identifiers"]) for item in (*selects, *numbers, *times)}) == 2
     finally:
         await coordinator.async_shutdown()
 
@@ -212,7 +214,8 @@ async def test_a22_platforms_follow_later_discovery_without_a10_leakage(
             assert not cameras_only
             callback(coordinator.devices)
             callback(coordinator.devices)
-        assert len(selects) == 4
+        assert len(selects) == 5
+        assert sum(isinstance(item, VivosunA22ModeSelect) for item in selects) == 4
         assert len(numbers) == 24
         assert len(times) == 4
         assert all("a10-1" not in entity.unique_id for entity in (*selects, *numbers, *times))

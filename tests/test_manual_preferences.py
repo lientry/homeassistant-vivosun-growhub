@@ -48,11 +48,11 @@ class _Mqtt:
         self.is_connected = False
 
 
-def _devices() -> list[DeviceInfo]:
+def _devices(model: str | None = None) -> list[DeviceInfo]:
     return [
         DeviceInfo(
             f"device-{i}",
-            model_from_client_id(f"thing-{i}"),
+            model if model is not None else model_from_client_id(f"thing-{i}"),
             MqttRoute(f"thing-{i}", f"channel-{i}"),
             f"GrowHub {i}",
             True,
@@ -65,10 +65,10 @@ def _devices() -> list[DeviceInfo]:
 
 async def _setup(
     hass: HomeAssistant, *, channels: tuple[tuple[str, str], ...] = (("device-1", "light"),),
-    entry_id: str = "memory-integration",
+    entry_id: str = "memory-integration", model: str | None = None,
 ) -> tuple[VivosunCoordinator, _Mqtt, ManualPreferences]:
     coordinator = VivosunCoordinator(hass, object(), email="none@example.invalid", password="unused")
-    coordinator._devices = _devices()
+    coordinator._devices = _devices(model)
     coordinator._build_topic_maps()
     mqtt = _Mqtt()
     coordinator._mqtt_client = cast("object", mqtt)
@@ -340,7 +340,7 @@ async def test_natural_wind_loses_to_explicit_simultaneous_percentage_without_tr
 async def test_real_ha_fan_turn_on_mixed_arguments_send_only_winning_speed(
     hass: HomeAssistant, channel: str, preset: str, expected: int,
 ) -> None:
-    coordinator, mqtt, preferences = await _setup(hass)
+    coordinator, mqtt, preferences = await _setup(hass, model="VSCTLE42A")
     assert await async_setup_component(hass, "fan", {})
     platform = EntityPlatform(
         hass=hass, logger=logging.getLogger(__name__), domain="fan", platform_name="vivosun_growhub",
@@ -378,7 +378,7 @@ async def test_real_ha_fan_turn_on_mixed_arguments_send_only_winning_speed(
 async def test_mixed_explicit_zero_uses_safe_on_default_without_preset_or_memory_training(
     hass: HomeAssistant, channel: str, preset: str,
 ) -> None:
-    coordinator, mqtt, preferences = await _setup(hass)
+    coordinator, mqtt, preferences = await _setup(hass, model="VSCTLE42A")
     fan = (VivosunCirculationFanEntity if channel == "cFan" else VivosunDuctFanEntity)(
         coordinator, "device-1",
     )

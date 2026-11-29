@@ -34,12 +34,14 @@ class _LocalMqtt:
         self.is_connected = False
 
 
-def _setup(hass: HomeAssistant, count: int = 1) -> tuple[VivosunCoordinator, _LocalMqtt, list[VivosunLightEntity]]:
+def _setup(
+    hass: HomeAssistant, count: int = 1, *, model: str | None = None,
+) -> tuple[VivosunCoordinator, _LocalMqtt, list[VivosunLightEntity]]:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
     coordinator._devices = [
         DeviceInfo(
             device_id=f"light-{i}",
-            model=model_from_client_id(f"thing-{i}"),
+            model=model if model is not None else model_from_client_id(f"thing-{i}"),
             mqtt_route=MqttRoute(f"thing-{i}", f"topic/{i}"),
             name=f"GrowHub {i}",
             online=True,

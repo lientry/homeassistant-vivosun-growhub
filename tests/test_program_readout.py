@@ -343,7 +343,7 @@ async def test_reported_cycle_clear_and_tombstone_reject_stale_replays(
 
 
 def test_unsupported_light_keeps_numeric_mode_without_unverified_label() -> None:
-    unsupported = replace(_controller_device("dev-1"), model='VSCTLY18')
+    unsupported = replace(_controller_device("dev-1"), model='VSCTLY19')
     coordinator = _StubCoordinator([unsupported])
     coordinator.data = {"shadows": {"dev-1": parse_reported_fragment({"light": {"mode": 1}})}}
     attributes = VivosunLightEntity(cast("object", coordinator), "dev-1").extra_state_attributes
@@ -384,15 +384,15 @@ def test_readout_omits_unknown_and_unproved_wire_fields() -> None:
     assert cycle_attributes("dFan", state) == {}
 
 
-async def test_legacy_auto_collision_and_mode_only_cycle_selection() -> None:
-    legacy = replace(_controller_device("dev-1"), model="VSCTLY18")
+async def test_unknown_controller_and_mode_only_cycle_selection() -> None:
+    legacy = replace(_controller_device("dev-1"), model="VSCTLY19")
     coordinator = _StubCoordinator([legacy])
     coordinator.data = {"shadows": {"dev-1": parse_reported_fragment({
         "dFan": {"mode": 1, "lv": 30, "cycle": {"onDur": 3000, "offDur": 600}},
     })}}
     duct = VivosunDuctFanEntity(cast("object", coordinator), "dev-1")
-    assert duct.preset_mode == "auto"
-    assert duct.preset_modes == ["manual", "auto"]
+    assert duct.preset_mode is None
+    assert duct.preset_modes == []
     with pytest.raises(ValueError):
         await duct.async_set_preset_mode("cycle")
     coordinator.async_publish_shadow_update.assert_not_awaited()
@@ -415,7 +415,7 @@ async def test_legacy_auto_collision_and_mode_only_cycle_selection() -> None:
 
 
 async def test_unsupported_circulation_cycle_remains_read_only() -> None:
-    unsupported = replace(_controller_device("dev-1"), model='VSCTLY18')
+    unsupported = replace(_controller_device("dev-1"), model='VSCTLY19')
     coordinator = _StubCoordinator([unsupported])
     fan = VivosunCirculationFanEntity(cast("object", coordinator), "dev-1")
     assert fan.preset_modes == ["natural_wind"]
