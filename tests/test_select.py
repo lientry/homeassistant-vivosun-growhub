@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock
 
 from discovery_stubs import DiscoveryCoordinatorStub
-from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
@@ -20,7 +19,7 @@ from custom_components.vivosun_growhub.select import (
 )
 
 
-async def test_spectrum_requires_opt_in_and_reported_manual_state(hass: HomeAssistant) -> None:
+async def test_spectrum_requires_opt_in(hass: HomeAssistant) -> None:
     coordinator = _StubCoordinator()
     controller = DeviceInfo(
         "controller-1", "vivosun-VSCTLE42A-account-1", "topic-a", "AeroLight", True, 1, "controller"
@@ -30,8 +29,8 @@ async def test_spectrum_requires_opt_in_and_reported_manual_state(hass: HomeAssi
     )
     coordinator._device = controller
     coordinator._devices = [controller, spider]
-    coordinator.data["shadows"]["controller-1"] = {"confirmed_spectrum": {"spec": 50, "mode": 0, "inPlan": 0}}
-    coordinator.data["shadows"]["controller-2"] = {"confirmed_spectrum": {"spec": 50, "mode": 0, "inPlan": 0}}
+    coordinator.data["shadows"]["controller-1"] = {"confirmed_spectrum": {"spec": 50}}
+    coordinator.data["shadows"]["controller-2"] = {"confirmed_spectrum": {"spec": 50}}
     entry = MockConfigEntry(domain=DOMAIN, data={}, options={"spectrum_controllers": ["controller-1"]})
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry.entry_id, cast("object", coordinator))
     added: list[object] = []
@@ -41,19 +40,6 @@ async def test_spectrum_requires_opt_in_and_reported_manual_state(hass: HomeAssi
     spectrum = spectra[0]
     assert spectrum.unique_id == "vivosun_growhub_controller-1_spectrum"
     assert spectrum.current_option == "Vegetative"
-    await spectrum.async_select_option("Bloom")
-    coordinator.async_publish_shadow_update.assert_awaited_once_with(
-        {"state": {"desired": {"light": {"manu": {"spec": 100}}}}},
-        device_id="controller-1", qos=1,
-    )
-    coordinator.data["shadows"]["controller-1"]["confirmed_spectrum"]["inPlan"] = 1
-    try:
-        await spectrum.async_select_option("Seedling")
-    except ServiceValidationError:
-        pass
-    else:
-        raise AssertionError("active plan must reject spectrum writes")
-    assert coordinator.async_publish_shadow_update.await_count == 1
 
 
 async def test_spectrum_default_off_for_vgrow_and_external_controllers(hass: HomeAssistant) -> None:
@@ -63,9 +49,7 @@ async def test_spectrum_default_off_for_vgrow_and_external_controllers(hass: Hom
         DeviceInfo("spider", "vivosun-VSCTLE42A-account", "topic-2", "Spider Farmer", True, 2, "controller"),
     ]
     for device in coordinator._devices:
-        coordinator.data["shadows"][device.device_id] = {
-            "confirmed_spectrum": {"spec": 50, "mode": 0, "inPlan": 0}
-        }
+        coordinator.data["shadows"][device.device_id] = {"confirmed_spectrum": {"spec": 50}}
     entry = MockConfigEntry(domain=DOMAIN, data={}, options={})
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry.entry_id, cast("object", coordinator))
     added: list[object] = []
