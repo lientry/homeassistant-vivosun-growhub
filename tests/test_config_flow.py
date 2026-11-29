@@ -71,8 +71,8 @@ async def test_config_flow_user_with_camera_shows_optional_camera_step(
         get_devices.return_value = [
             DeviceInfo(
                 device_id="camera-1",
-                client_id="",
-                topic_prefix="",
+                model='',
+                mqtt_route=None,
                 name="GrowCam C4",
                 online=True,
                 scene_id=1001,
@@ -106,8 +106,8 @@ async def test_config_flow_camera_step_can_store_optional_ip(hass: object, enabl
         get_devices.return_value = [
             DeviceInfo(
                 device_id="camera-1",
-                client_id="",
-                topic_prefix="",
+                model='',
+                mqtt_route=None,
                 name="GrowCam C4",
                 online=True,
                 scene_id=1001,
@@ -138,8 +138,8 @@ async def test_config_flow_camera_step_configures_each_discovered_camera(
     cameras = [
         DeviceInfo(
             device_id=f"camera-{index}",
-            client_id="",
-            topic_prefix="",
+            model='',
+            mqtt_route=None,
             name=f"GrowCam Tent {index}",
             online=True,
             scene_id=1000 + index,
@@ -200,8 +200,8 @@ async def test_config_flow_camera_step_rejects_invalid_ip(hass: object, enable_c
         get_devices.return_value = [
             DeviceInfo(
                 device_id="camera-1",
-                client_id="",
-                topic_prefix="",
+                model='',
+                mqtt_route=None,
                 name="GrowCam C4",
                 online=True,
                 scene_id=1001,

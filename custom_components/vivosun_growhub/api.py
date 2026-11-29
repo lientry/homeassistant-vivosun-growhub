@@ -43,6 +43,7 @@ from .const import (
     SENSOR_UNAVAILABLE_SENTINEL,
     SERVER_PLATFORM,
 )
+from .devices import MODEL_THB1, THB1_GROUP
 from .encryption import encrypt_request_body
 from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunResponseError
 from .gardens import GardenInventory, GardenPlans, parse_garden_inventory, parse_garden_plans
@@ -51,9 +52,10 @@ from .models import (
     AwsIdentity,
     CaptureDevice,
     DeviceInfo,
+    MqttRoute,
     PlanStageInfo,
-    client_model_token,
     infer_device_type,
+    model_from_client_id,
 )
 from .redaction import redact_identifier, sanitize_mapping_for_debug
 from .support_capture import summarize_rest_telemetry
@@ -68,8 +70,8 @@ _LOGGER = logging.getLogger(__name__)
 _AUTH_MESSAGE_MARKERS = ("auth", "credential", "forbidden", "invalid", "login", "password", "token", "unauthorized")
 _SP_APP_ID = "com.vivosun.android"
 _NO_SCENE_DEVICE_TYPES = frozenset({"curing_box", "vseed"})
-# Port-only A10 has no built-in climate sensor, even when a scene is assigned.
 _NO_POINT_LOG_DEVICE_TYPES = frozenset({"a10"})
+_UNROUTED_DEVICE_TYPES = frozenset({"camera", "aerolab"})
 
 
 class VivosunApiClient:
@@ -175,25 +177,28 @@ class VivosunApiClient:
         device_id = self._optional_str(device, "deviceId")
         client_id = self._optional_str(device, "clientId")
         topic_prefix = self._optional_str(device, "topicPrefix")
-        device_type = infer_device_type(name, client_id or "")
-        scene_id = self._optional_scene_id(device)
-        supports_point_log = device_type not in _NO_POINT_LOG_DEVICE_TYPES and (
-            scene_id is not None or device_type in _NO_SCENE_DEVICE_TYPES
-        )
+        group_id = self._optional_int(device, "deviceGroupId", default=0) or None
         camera_username, camera_password = self._extract_camera_credentials(device)
-
-        if device_type == "vseed":
-            # Require safe, exact MQTT routing on scene-less S40 discovery.
-            if client_id is not None and re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", client_id) is None:
-                client_id = None
-            if topic_prefix is not None and (
-                len(topic_prefix) > 512
-                or any(char in topic_prefix for char in ("+", "#", "\x00"))
-            ):
-                topic_prefix = None
+        model = model_from_client_id(client_id or "")
+        if group_id == THB1_GROUP and not (client_id or topic_prefix or camera_username or camera_password):
+            model = MODEL_THB1
+        device_type = infer_device_type(name, model, client_id=client_id or "")
+        scene_id = self._optional_scene_id(device)
 
         if device_type == "unknown" and (camera_username is not None or camera_password is not None):
             device_type = "camera"
+
+        safe_thing = client_id if client_id and re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", client_id) else None
+        safe_prefix = topic_prefix if topic_prefix and len(topic_prefix) <= 512 and not any(
+            char in topic_prefix for char in ("+", "#", "\x00")
+        ) else None
+        routed_type = device_type not in _UNROUTED_DEVICE_TYPES
+        route = MqttRoute(safe_thing, safe_prefix) if routed_type and safe_thing and safe_prefix else None
+        supports_point_log = device_type not in _NO_POINT_LOG_DEVICE_TYPES and (
+            scene_id is not None or device_type in _NO_SCENE_DEVICE_TYPES
+        ) and (route is not None or device_type not in ("unknown", "camera"))
+        if device_type == "aerolab":
+            supports_point_log = scene_id is not None and scene_id > 0
 
         missing_fields: list[str] = []
         if device_id is None:
@@ -204,38 +209,40 @@ class VivosunApiClient:
             and device_type != "camera"
         ):
             missing_fields.append("sceneId")
-        if device_type != "camera":
-            if client_id is None:
-                missing_fields.append("clientId")
-            if topic_prefix is None:
-                missing_fields.append("topicPrefix")
-        if device_type != "camera" and client_id and re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", client_id):
-            safe_prefix = topic_prefix or ""
-            if any(char in safe_prefix for char in ("+", "#", "\x00")) or len(safe_prefix) > 512:
-                safe_prefix = ""
+        route_fields: list[str] = []
+        if routed_type:
+            if safe_thing is None:
+                route_fields.append("clientId")
+            if safe_prefix is None:
+                route_fields.append("topicPrefix")
+        if routed_type and safe_thing:
             self._capture_devices.append(
                 CaptureDevice(
-                    client_id=client_id,
+                    client_id=safe_thing,
                     device_id=device_id or "",
-                    topic_prefix=safe_prefix,
+                    topic_prefix=safe_prefix or "",
                     name=name,
                     device_type=device_type,
-                    missing_fields=tuple(missing_fields),
+                    missing_fields=tuple(missing_fields + route_fields),
                 )
             )
-        if missing_fields:
+        malformed_vseed_route = device_type == "vseed" and (
+            (client_id is not None and safe_thing is None)
+            or (topic_prefix is not None and safe_prefix is None)
+        )
+        if missing_fields or malformed_vseed_route:
             self._track_skipped_device(
                 device,
                 category_key=category_key,
                 index=index,
-                missing_fields=tuple(missing_fields),
+                missing_fields=tuple(missing_fields + route_fields),
             )
             return None
 
         return DeviceInfo(
             device_id=device_id or "",
-            client_id=client_id or "",
-            topic_prefix=topic_prefix or "",
+            model=model,
+            mqtt_route=route,
             name=name,
             online=self._optional_int(device, "onlineStatus", default=0) == 1,
             scene_id=scene_id or 0,
@@ -243,6 +250,7 @@ class VivosunApiClient:
             camera_username=camera_username,
             camera_password=camera_password,
             supports_point_log=supports_point_log,
+            device_group_id=group_id,
         )
 
     def _extract_camera_credentials(self, device: Mapping[str, object]) -> tuple[str | None, str | None]:
@@ -284,7 +292,7 @@ class VivosunApiClient:
                 "device_group": category_key,
                 "index": index,
                 "available_keys": sorted(str(key) for key in device),
-                "model_token": client_model_token(client_id) if client_id else "",
+                "model_token": model_from_client_id(client_id).upper(),
                 "missing_fields": list(missing_fields),
                 "raw": sanitize_mapping_for_debug(dict(device)),
             }
@@ -353,13 +361,28 @@ class VivosunApiClient:
         if not entries:
             if self._support_capture is not None and self._support_capture.active:
                 self._support_capture.record_rest_telemetry_result(device.device_id, {
-                    "model_token": client_model_token(device.client_id), "status": "empty",
+                    "model_token": device.model_token, "status": "empty",
                 })
             if device.device_type == "vseed":
                 return parse_point_log([], now=end_time)
             return {}
 
-        latest = self._expect_mapping_item(entries[-1], "iotDataLogList[-1]")
+        sample_time: int | None = None
+        latest: Mapping[str, object]
+        if device.device_type == "aerolab":
+            samples = (
+                (self._optional_int(row, "time", default=0), row)
+                for row in entries if isinstance(row, dict)
+            )
+            sample = max(
+                ((stamp, row) for stamp, row in samples if start_time <= stamp <= end_time and stamp > 0),
+                key=lambda item: item[0], default=None,
+            )
+            if sample is None:
+                return {}
+            sample_time, latest = sample
+        else:
+            latest = self._expect_mapping_item(entries[-1], "iotDataLogList[-1]")
         if self._support_capture is not None and self._support_capture.active:
             self._support_capture.record_rest_samples(
                 device.device_id,
@@ -368,15 +391,31 @@ class VivosunApiClient:
             self._support_capture.record_rest_telemetry_result(
                 device.device_id,
                 {
-                    "model_token": client_model_token(device.client_id),
+                    "model_token": device.model_token,
                     "status": "captured",
                     **summarize_rest_telemetry(latest),
                 },
             )
         if device.device_type == "vseed":
-            # S40 readings use their own sensor keys and must not be mapped to
-            # the controller's inside/outside channels.
             return parse_point_log(list(entries), now=end_time)
+        if sample_time is not None:
+            readings = {
+                key: value if value is not None and low <= value <= high else None
+                for key, (low, high) in {
+                    "pTemp": (-27315, 10000), "bTemp": (-27315, 10000),
+                    "pHumi": (0, 10000), "bHumi": (0, 10000),
+                    "pVpd": (0, 2000), "bVpd": (0, 2000),
+                }.items()
+                for value in (self._optional_sensor_int(latest, key),)
+            }
+            battery = self._optional_sensor_int(latest, "bat")
+            readings["bat"] = battery if battery is not None and battery > 0 else None
+            readings["brssi"] = next(
+                (value for key in ("brssi", "rssi")
+                 if (value := self._optional_sensor_int(latest, key)) is not None and -127 <= value < 0),
+                None,
+            )
+            return {"sample_time": sample_time, **readings}
         snapshot: dict[str, int | None] = {}
         for key in (
             SENSOR_KEY_INSIDE_TEMP,

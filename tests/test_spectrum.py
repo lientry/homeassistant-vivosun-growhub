@@ -12,16 +12,16 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.vivosun_growhub.const import SENSOR_UNAVAILABLE_SENTINEL
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
-from custom_components.vivosun_growhub.models import DeviceInfo
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 from custom_components.vivosun_growhub.select import VivosunSpectrumSelect
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
-def _live_spectrum(hass: HomeAssistant) -> tuple[VivosunCoordinator, VivosunSpectrumSelect]:
+def _live_spectrum(hass: HomeAssistant, model: str = "VSCTLY18") -> tuple[VivosunCoordinator, VivosunSpectrumSelect]:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
-    coordinator._devices = [DeviceInfo("box", "thing", "topic", "VGrow", True, 1, "controller")]
+    coordinator._devices = [DeviceInfo("box", model, MqttRoute("thing", "topic"), "Controller", True, 1, "controller")]
     coordinator._build_topic_maps()
     coordinator._mqtt_client = SimpleNamespace(is_connected=True)
     coordinator.async_publish_shadow_update = AsyncMock()
@@ -29,11 +29,40 @@ def _live_spectrum(hass: HomeAssistant) -> tuple[VivosunCoordinator, VivosunSpec
     return coordinator, VivosunSpectrumSelect(coordinator, "box")
 
 
-async def _report(coordinator: VivosunCoordinator, suffix: str, version: int, light: dict[str, object]) -> None:
+async def test_e25_cycle_spectrum_respects_reported_plan(hass: HomeAssistant) -> None:
+    coordinator, spectrum = _live_spectrum(hass, "VSCTL002")
+    await coordinator._handle_mqtt_publish("$aws/things/thing/shadow/get/accepted", json.dumps({
+        "version": 816, "state": {"reported": {"ctrlTyp": 2, "light": {
+            "mode": 1, "inPlan": 0, "spec": 20, "cycle": {"spec": 20, "lv": 100, "onDur": 64800, "offDur": 21600},
+        }}},
+    }).encode(), 1)
+    await spectrum.async_select_option("Vegetative")
+    coordinator.async_publish_shadow_update.assert_awaited_once_with(
+        {"state": {"desired": {"light": {"cycle": {"spec": 50}}}}}, device_id="box", qos=1,
+    )
+    assert spectrum.current_option == "Seedling"
+    await _report(coordinator, "update/accepted", 817, {"spec": 50, "inPlan": 1})
+    assert spectrum.current_option == "Vegetative"
+    assert coordinator.reported_operation_mode("box", "light") == 1
+    with pytest.raises(ServiceValidationError, match="no active plan"):
+        await spectrum.async_select_option("Bloom")
+    assert coordinator.async_publish_shadow_update.await_count == 1
+
+
+async def _report(
+    coordinator: VivosunCoordinator,
+    suffix: str,
+    version: int,
+    light: dict[str, object],
+    *,
+    spec_timestamp: int | None = None,
+) -> None:
     state = {"reported": {"light": light}}
     document: dict[str, object] = {"state": state, "version": version}
+    if spec_timestamp is not None:
+        document["metadata"] = {"reported": {"light": {"spec": {"timestamp": spec_timestamp}}}}
     if suffix == "update/documents":
-        document = {"current": {"state": state, "version": version}}
+        document = {"current": document}
     await coordinator._handle_mqtt_publish(
         f"$aws/things/thing/shadow/{suffix}", json.dumps(document).encode(), 1
     )
@@ -122,6 +151,18 @@ async def test_missing_or_stale_field_metadata_does_not_promote_old_get(hass: Ho
     coordinator.async_publish_shadow_update.assert_not_awaited()
 
 
+async def test_missing_spectrum_timestamp_does_not_erase_freshness(hass: HomeAssistant) -> None:
+    coordinator, spectrum = _live_spectrum(hass)
+    await _report(coordinator, "update/accepted", 100, {"spec": 50}, spec_timestamp=1000)
+    assert spectrum.current_option == "Vegetative"
+    await _report(coordinator, "update/documents", 101, {"spec": 100})
+    assert spectrum.current_option == "Bloom"
+    await _report(coordinator, "get/accepted", 102, {"spec": 20}, spec_timestamp=900)
+    assert spectrum.current_option == "Bloom"
+    await _report(coordinator, "get/accepted", 103, {"spec": 20}, spec_timestamp=1100)
+    assert spectrum.current_option == "Seedling"
+
+
 async def test_spectrum_write_fails_if_device_disconnected(hass: HomeAssistant) -> None:
     coordinator, spectrum = _live_spectrum(hass)
     await _report(coordinator, "get/accepted", 10, {"mode": 0, "inPlan": 0, "spec": 50})
@@ -160,7 +201,7 @@ async def test_unknown_spectrum_preset_rejected_without_publish(hass: HomeAssist
 async def test_desired_ack_and_partial_reports_do_not_confirm_spectrum(hass: HomeAssistant) -> None:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
     coordinator._devices = [
-        DeviceInfo("box-1", "thing-1", "topic/1", "VGrow", True, 1, "controller")
+        DeviceInfo("box-1", '1', MqttRoute("thing-1", "topic/1"), "VGrow", True, 1, "controller")
     ]
     coordinator._build_topic_maps()
     coordinator.data = coordinator._build_state_snapshot()
@@ -191,7 +232,7 @@ async def test_desired_ack_and_partial_reports_do_not_confirm_spectrum(hass: Hom
 
 async def test_desired_only_manual_flags_do_not_enable_commands(hass: HomeAssistant) -> None:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
-    coordinator._devices = [DeviceInfo("box", "thing", "topic", "VGrow", True, 1, "controller")]
+    coordinator._devices = [DeviceInfo("box", 'thing', MqttRoute("thing", "topic"), "VGrow", True, 1, "controller")]
     coordinator._build_topic_maps()
     coordinator._mqtt_client = SimpleNamespace(is_connected=True)
     coordinator.async_publish_shadow_update = AsyncMock()

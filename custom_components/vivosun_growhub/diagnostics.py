@@ -10,6 +10,7 @@ from homeassistant.components.diagnostics import async_redact_data
 
 from .camera_config import camera_ips_from_options
 from .const import CONF_CAMERA_IP, CONF_CAMERA_IPS, DOMAIN, OPTION_SUPPORT_CAPTURE_ENABLED
+from .models import DeviceInfo
 from .redaction import redact_identifier, sanitize_mapping_for_capture, sanitize_mapping_for_debug
 
 if TYPE_CHECKING:
@@ -114,8 +115,8 @@ async def async_get_config_entry_diagnostics(
             "name": device.name,
             "online": device.online,
             "device_id": device.device_id,
-            "client_id": device.client_id,
-            "topic_prefix": device.topic_prefix,
+            "client_id": device.mqtt_route.thing if device.mqtt_route else "",
+            "topic_prefix": device.mqtt_route.channel_prefix if device.mqtt_route else "",
         },
         "discovered_devices": discovered_devices,
         "skipped_devices": skipped_devices,
@@ -175,9 +176,11 @@ def _build_discovered_device_inventory(
         if not isinstance(devices, list):
             continue
         for collection_index, candidate in enumerate(devices):
+            if not isinstance(candidate, DeviceInfo):
+                continue
             device_id = getattr(candidate, "device_id", "")
-            client_id = getattr(candidate, "client_id", "")
-            topic_prefix = getattr(candidate, "topic_prefix", "")
+            client_id = candidate.mqtt_route.thing if candidate.mqtt_route else ""
+            topic_prefix = candidate.mqtt_route.channel_prefix if candidate.mqtt_route else ""
             inventory.append(
                 {
                     "collection": collection_name,
@@ -185,6 +188,7 @@ def _build_discovered_device_inventory(
                     "name": getattr(candidate, "name", ""),
                     "online": getattr(candidate, "online", False),
                     "device_type": getattr(candidate, "device_type", "unknown"),
+                    "device_group_id": candidate.device_group_id,
                     "scene_id": getattr(candidate, "scene_id", 0),
                     "device_id": device_id,
                     "client_id": client_id,
@@ -226,17 +230,20 @@ def _build_camera_configuration(
 
 def _build_identifier_collisions(coordinator: object) -> list[dict[str, object]]:
     """Return duplicate cloud identifiers that can break routing or entity identity."""
-    devices: list[object] = []
+    devices: list[DeviceInfo] = []
     for collection_name in ("devices", "camera_devices"):
         collection = getattr(coordinator, collection_name, ())
         if isinstance(collection, list):
-            devices.extend(collection)
+            devices.extend(device for device in collection if isinstance(device, DeviceInfo))
 
     collisions: list[dict[str, object]] = []
     for attribute in ("device_id", "client_id", "topic_prefix"):
         grouped: dict[str, list[object]] = {}
         for device in devices:
-            value = getattr(device, attribute, "")
+            route = device.mqtt_route
+            value = device.device_id if attribute == "device_id" else (
+                (route.thing if attribute == "client_id" else route.channel_prefix) if route else ""
+            )
             if isinstance(value, str) and value:
                 grouped.setdefault(value, []).append(device)
         for value, matches in grouped.items():

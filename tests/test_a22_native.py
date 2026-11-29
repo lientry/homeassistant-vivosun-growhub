@@ -7,6 +7,7 @@ import json
 import logging
 from datetime import time, timedelta
 from typing import TYPE_CHECKING, ClassVar, cast
+from unittest.mock import MagicMock
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -17,7 +18,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.mqtt_client import MQTTConnectionError
 from custom_components.vivosun_growhub.number import VivosunA22Number
 from custom_components.vivosun_growhub.number import async_setup_entry as setup_numbers
@@ -50,8 +51,12 @@ class _Mqtt:
 def _setup(hass: HomeAssistant) -> tuple[VivosunCoordinator, _Mqtt]:
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
     coordinator._devices = [
-        DeviceInfo("a22-1", "vivosun-VSPLUGA22-test", "a22/topic", "GrowHub A22", True, 42, "a22"),
-        DeviceInfo("vgrow-1", "vivosun-VSCTLY18-test", "vgrow/topic", "VGrow", True, 42, "controller"),
+        DeviceInfo(
+            "a22-1", "VSPLUGA22", MqttRoute("vivosun-VSPLUGA22-test", "a22/topic"), "GrowHub A22", True, 42, "a22"
+        ),
+        DeviceInfo(
+            "vgrow-1", "VSCTLY18", MqttRoute("vivosun-VSCTLY18-test", "vgrow/topic"), "VGrow", True, 42, "controller"
+        ),
     ]
     coordinator._build_topic_maps()
     mqtt = _Mqtt()
@@ -159,7 +164,10 @@ async def test_unsupported_unknown_and_disconnected_commands_fail_closed(hass: H
         await coordinator.async_shutdown()
 
 
-async def test_native_platforms_include_all_ports_without_vgrow_controls(hass: HomeAssistant) -> None:
+async def test_native_platforms_include_all_ports_without_vgrow_controls(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.select.async_get_current_platform", MagicMock)
     coordinator, _ = _setup(hass)
     entry = MockConfigEntry(domain=DOMAIN, title="a22", data={})
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry.entry_id, coordinator)
@@ -180,7 +188,10 @@ async def test_native_platforms_include_all_ports_without_vgrow_controls(hass: H
         await coordinator.async_shutdown()
 
 
-async def test_a22_platforms_follow_later_discovery_without_a10_leakage(hass: HomeAssistant) -> None:
+async def test_a22_platforms_follow_later_discovery_without_a10_leakage(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.select.async_get_current_platform", MagicMock)
     coordinator, _ = _setup(hass)
     devices = coordinator.devices
     coordinator._devices = []
@@ -195,7 +206,7 @@ async def test_a22_platforms_follow_later_discovery_without_a10_leakage(hass: Ho
         await setup_times(hass, entry, times.extend)
         assert not selects and not numbers and not times
         coordinator._devices = [DeviceInfo(
-            "a10-1", "vivosun-VSPLUGA10-test", "a10/topic", "GrowHub A10", True, 42, "a10",
+            "a10-1", 'VSPLUGA10', MqttRoute("vivosun-VSPLUGA10-test", "a10/topic"), "GrowHub A10", True, 42, "a10",
         ), *devices]
         for callback, cameras_only in tuple(coordinator._device_listeners):
             assert not cameras_only

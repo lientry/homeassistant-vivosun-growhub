@@ -24,7 +24,7 @@ from custom_components.vivosun_growhub.gardens import (
     GardenPlans,
     parse_garden_plans,
 )
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.sensor import async_setup_entry
 
 if TYPE_CHECKING:
@@ -66,7 +66,7 @@ def _inventory(*, moved: bool = False, renamed: bool = False) -> GardenInventory
 
 
 def _device(device_id: str, scene_id: int) -> DeviceInfo:
-    return DeviceInfo(device_id, f"vivosun-VSCTLE42A-test-{device_id}", f"topic/{device_id}",
+    return DeviceInfo(device_id, 'VSCTLE42A', MqttRoute(f"vivosun-VSCTLE42A-test-{device_id}", f"topic/{device_id}"),
                       device_id, True, scene_id, "controller")
 
 
@@ -286,6 +286,7 @@ async def test_upgrade_reload_keeps_historical_rows_and_physical_identity(hass: 
             assert old_state is None or old_state.state == "unavailable"
             current_measurement = registry.async_get(measurement.entity_id)
             assert current_measurement is not None
+            assert current_measurement.original_name == "Probe Temperature"
             assert (current_measurement.unique_id, current_measurement.device_id, current_measurement.name,
                     current_measurement.disabled_by) == (
                 measurement.unique_id, physical.id, "Tent temperature", None,

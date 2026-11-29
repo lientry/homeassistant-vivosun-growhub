@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -30,10 +30,11 @@ from .const import (
     WATER_LEVEL_SCALE_FACTOR,
 )
 from .coordinator import VivosunCoordinator
+from .devices import MODEL_E25, MODEL_E42AP, MODEL_THB1, S04_LIGHT_MAX, S04_REPORTED_KEYS, climate_source, sensor_keys
 from .discovery import watch_devices, watch_gardens
-from .entity_helpers import build_device_info, is_entity_available, sensor_slice
+from .entity_helpers import build_device_info, is_entity_available, sensor_slice, shadow_slice
 from .garden_display import GardenScheduleClock, GardenSelection, garden_stage_clock, select_garden_plan
-from .models import client_model_token
+from .ports import E25_CONFIGURED_DEVICES, E42AP_CONFIGURED_DEVICES, E42AP_CONFIGURED_PORTS, configured_port_device
 from .shadow import cfan_shadow_to_percentage, dfan_shadow_to_percentage
 from .vseed import reported_seed
 
@@ -75,6 +76,7 @@ class VivosunSensorDescription(SensorEntityDescription):  # type: ignore[misc]
 
     channel_key: str
     channel_key_aliases: tuple[str, ...] = ()
+    unique_key: str | None = None
     quantity: str
     state_class: SensorStateClass = SensorStateClass.MEASUREMENT
     scale_factor: int | None = None
@@ -219,6 +221,36 @@ _VGROW_DWC_SENSORS: tuple[VivosunSensorDescription, ...] = (
     ),
 )
 
+_THB1_SENSORS = (
+    *(replace(description, channel_key=f"b{description.channel_key.removeprefix('out')}")
+      for description in _ALL_SENSOR_DESCRIPTIONS if description.channel_key.startswith("out")),
+    VivosunSensorDescription(
+        key="battery_raw", name="Battery Raw", channel_key="bat", quantity="battery_raw",
+        icon="mdi:battery", scale_factor=1,
+    ),
+    VivosunSensorDescription(
+        key="bluetooth_signal", name="Bluetooth Signal Strength", channel_key="brssi",
+        quantity="signal_strength", device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    ),
+)
+
+_S04_SENSORS = (
+    VivosunSensorDescription(
+        key="probe_co2", name="Probe CO2", channel_key="pCo2", quantity="co2",
+        device_class=SensorDeviceClass.CO2, native_unit_of_measurement="ppm", scale_factor=1,
+    ),
+    VivosunSensorDescription(
+        key="probe_light_raw", name="Probe Light Raw", channel_key="pLgt", quantity="raw_light",
+        icon="mdi:brightness-6", scale_factor=1,
+    ),
+    VivosunSensorDescription(
+        key="probe_relative_light", name="Probe Relative Light", channel_key="pLgt",
+        unique_key="pLgt_relative", quantity="relative_light", icon="mdi:brightness-6",
+        native_unit_of_measurement=PERCENTAGE,
+    ),
+)
+
 _VSEED_SENSORS: tuple[VivosunSensorDescription, ...] = (
     VivosunSensorDescription(
         key="seed_root_temperature", name="Root Temperature", channel_key="rTemp",
@@ -239,16 +271,6 @@ _VSEED_SENSORS: tuple[VivosunSensorDescription, ...] = (
     ),
 )
 
-_DEVICE_TYPE_SENSORS: dict[str, frozenset[str]] = {
-    "a22": frozenset({"pTemp", "pHumi", "pVpd"}),
-    "controller": frozenset({"inTemp", "inHumi", "inVpd", "outTemp", "outHumi", "outVpd", "coreTemp", "rssi"}),
-    "dehumidifier": frozenset({"pTemp", "pHumi", "pVpd"}),
-    "humidifier": frozenset({"pTemp", "pHumi", "pVpd", "waterLv", "coreTemp"}),
-    "heater": frozenset({"pTemp", "pHumi", "pVpd"}),
-    "air_conditioner": frozenset({"pTemp", "pHumi", "pVpd"}),
-    "curing_box": frozenset({"pTemp", "pHumi", "pVpd", "outTemp", "outHumi", "outVpd", "coreTemp", "rssi"}),
-}
-
 
 def _runtime(hass: HomeAssistant, entry: ConfigEntry) -> RuntimeData:
     return cast("RuntimeData", hass.data[DOMAIN][entry.entry_id])
@@ -265,6 +287,8 @@ async def async_setup_entry(
         return
 
     def factory(device: VivosunDeviceInfo) -> list[SensorEntity]:
+        if device.mqtt_route is None and not (device.model_token == MODEL_THB1 and device.supports_point_log):
+            return []
         entities: list[SensorEntity] = []
         if device.device_type == "vseed":
             entities.extend(
@@ -272,18 +296,29 @@ async def async_setup_entry(
                 for description in _VSEED_SENSORS
             )
             entities.append(VivosunSeedLiveLightSensor(coordinator, device.device_id))
-        allowed_keys = _DEVICE_TYPE_SENSORS.get(device.device_type, frozenset())
-        for description in _ALL_SENSOR_DESCRIPTIONS:
+        allowed_keys = sensor_keys(device.device_type, device.model_token)
+        for description in (*_ALL_SENSOR_DESCRIPTIONS, *_THB1_SENSORS):
             if description.channel_key in allowed_keys:
                 entities.append(
                     VivosunChannelSensorEntity(coordinator, entry, description, device.device_id)
                 )
-        if client_model_token(device.client_id) == "VSCTLY18":
+        if device.model_token == "VSCTLY18":
             for description in _VGROW_DWC_SENSORS:
                 entities.append(VivosunChannelSensorEntity(coordinator, entry, description, device.device_id))
+        if device.model_token == MODEL_E42AP:
+            entities.extend(
+                VivosunChannelSensorEntity(coordinator, entry, description, device.device_id)
+                for description in _S04_SENSORS
+            )
+            entities.extend(
+                VivosunConfiguredPortSensor(coordinator, device.device_id, key, name)
+                for key, name in E42AP_CONFIGURED_PORTS.items()
+            )
+        elif device.model_token == MODEL_E25:
+            entities.append(VivosunConfiguredPortSensor(coordinator, device.device_id, "ctrlTyp", "USB Port"))
         return entities
 
-    watch_devices(entry, coordinator, async_add_entities, factory)
+    watch_devices(entry, coordinator, async_add_entities, factory, allow_unrouted=True)
 
     def garden_factory(garden: Garden) -> list[SensorEntity]:
         entities: list[SensorEntity] = [
@@ -301,6 +336,34 @@ async def async_setup_entry(
         return entities
 
     watch_gardens(entry, coordinator, async_add_entities, garden_factory)
+
+
+class VivosunConfiguredPortSensor(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:usb-port"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str, key: str, name: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._key = key
+        self._attr_name = name
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_{key}"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def native_value(self) -> str | None:
+        if self._key == "ctrlTyp":
+            selection = self.coordinator.reported_e25_selection(self._device_id)
+            return configured_port_device(selection, E25_CONFIGURED_DEVICES)
+        value = shadow_slice(self.coordinator, self._device_id, "e42ap_reported").get(self._key)
+        return configured_port_device(value, E42AP_CONFIGURED_DEVICES)
+
+    @property
+    def available(self) -> bool:
+        return is_entity_available(self.coordinator, self._device_id) and self.native_value is not None
 
 
 class VivosunGardenSensor(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]
@@ -487,17 +550,31 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
     ) -> None:
         """Initialize the sensor entity."""
         super().__init__(coordinator)
+        device = coordinator.get_device(device_id)
+        self._model = device.model_token if device is not None else ""
+        self._climate_source = climate_source(self._model, description.channel_key)
+        if self._climate_source is not None:
+            quantity_label = "VPD" if description.quantity == "vpd" else description.quantity.title()
+            description = replace(
+                description, key=self._climate_source.reading_key(description.quantity),
+                name=f"{self._climate_source.label} {quantity_label}",
+            )
         self.entity_description = description
         self._device_id = device_id
         self._attr_name = description.name if isinstance(description.name, str) else None
         self._attr_device_class = description.device_class
         self._attr_state_class = description.state_class
-        self._attr_unique_id = f"vivosun_growhub_{device_id}_{description.channel_key}"
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_{description.unique_key or description.channel_key}"
 
     @property
     def available(self) -> bool:
         """Return entity availability."""
-        return is_entity_available(self.coordinator, self._device_id)
+        if self._model == MODEL_THB1:
+            device = self.coordinator.get_device(self._device_id)
+            return device is not None and device.model_token == MODEL_THB1 and self.native_value is not None
+        return is_entity_available(self.coordinator, self._device_id) and (
+            self.entity_description.channel_key not in S04_REPORTED_KEYS or self.native_value is not None
+        )
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -523,6 +600,8 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
 
         if self.entity_description.quantity == "signal_strength":
             return float(raw_value)
+        if self.entity_description.quantity == "relative_light":
+            return round((1 - raw_value / S04_LIGHT_MAX) * 100, 2)
         if self.entity_description.quantity == "water_level":
             return raw_value / (self.entity_description.scale_factor or WATER_LEVEL_SCALE_FACTOR)
         return raw_value / (self.entity_description.scale_factor or TEMP_SCALE_FACTOR)
@@ -540,8 +619,16 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
         return None
 
     def _raw_channel_value(self) -> int | None:
-        sensors = sensor_slice(self.coordinator, self._device_id)
-        for key in self.entity_description.channel_key_lookup:
+        description = self.entity_description
+        if description.channel_key in S04_REPORTED_KEYS:
+            sensors = shadow_slice(self.coordinator, self._device_id, "e42ap_reported")
+        else:
+            sensors = sensor_slice(self.coordinator, self._device_id)
+        keys = (
+            (self._climate_source.reading_key(description.quantity),)
+            if self._climate_source is not None else description.channel_key_lookup
+        )
+        for key in keys:
             value = sensors.get(key)
             if isinstance(value, bool):
                 continue
@@ -552,13 +639,17 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
     def _computed_vpd(self) -> float | None:
         """Compute air VPD in kPa from matching temperature/RH channels (FAO-56)."""
         if self.entity_description.key == "seed_vpd":
-            # S40 VPD is separately reported; an absent reading stays unavailable.
             return None
         sensors = sensor_slice(self.coordinator, self._device_id)
-        for vpd_key in self.entity_description.channel_key_lookup:
-            prefix = vpd_key.removesuffix("Vpd")
-            temp = sensors.get(f"{prefix}Temp")
-            humidity = sensors.get(f"{prefix}Humi")
+        keys = (
+            ((self._climate_source.reading_key("temperature"), self._climate_source.reading_key("humidity")),)
+            if self._climate_source is not None else
+            tuple((f"{key.removesuffix('Vpd')}Temp", f"{key.removesuffix('Vpd')}Humi")
+                  for key in self.entity_description.channel_key_lookup)
+        )
+        for temp_key, humidity_key in keys:
+            temp = sensors.get(temp_key)
+            humidity = sensors.get(humidity_key)
             if (
                 type(temp) is not int
                 or type(humidity) is not int
@@ -609,7 +700,6 @@ def _schedule_slots(
         raw_times.add(seconds)
         normalized.append((seconds, slot))
 
-    # Native interval conversion starts with an off slot when 00:00 is omitted.
     if 0 not in raw_times:
         normalized.append((0, {}))
         raw_times.add(0)

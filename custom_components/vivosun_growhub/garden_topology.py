@@ -26,16 +26,17 @@ def garden_membership(inventory: GardenInventory, devices: list[DeviceInfo]) -> 
     known: set[str] = set()
     routes: set[str] = set()
     for device in devices:
-        if device.device_id in known or (device.client_id and device.client_id in routes):
+        route = device.mqtt_route
+        if device.device_id in known or (route is not None and route.thing in routes):
             raise VivosunResponseError("Conflicting physical inventory identity")
         known.add(device.device_id)
-        if device.client_id:
-            routes.add(device.client_id)
+        if route is not None:
+            routes.add(route.thing)
         scene_id = members.get(device.device_id, 0)
         if device.scene_id != 0 and scene_id != device.scene_id:
             raise VivosunResponseError("Garden and device inventories disagree on membership")
         expected_client = member_clients.get(device.device_id)
-        if expected_client and device.client_id and expected_client != device.client_id:
+        if expected_client and route is not None and expected_client != route.thing:
             raise VivosunResponseError("Garden and device inventories disagree on routing")
     return members
 

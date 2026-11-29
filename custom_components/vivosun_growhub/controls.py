@@ -1,4 +1,4 @@
-"""Exact-model terminal eligibility for the E25's selected physical port."""
+"""Controller terminal eligibility and operation modes."""
 
 from __future__ import annotations
 
@@ -6,13 +6,22 @@ from typing import TYPE_CHECKING, Literal
 
 from homeassistant.exceptions import ServiceValidationError
 
-from .models import client_model_token
+from .const import E42A_DFAN_AUTO_MODE, MODE_AUTO, MODE_CYCLE, MODE_MANUAL
+from .devices import MODEL_E25, MODEL_E42, MODEL_E42A, MODEL_E42AP
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from .coordinator import VivosunCoordinator
     from .models import DeviceInfo
 
 Control = Literal["light", "cFan", "dFan"]
+
+_PROGRAM_MODELS = frozenset({MODEL_E42, MODEL_E25, MODEL_E42A, MODEL_E42AP})
+_DUCT_PROGRAM_MODELS = _PROGRAM_MODELS - {MODEL_E42}
+_MANUAL_CYCLE = {"manual": MODE_MANUAL, "cycle": MODE_CYCLE}
+_DUCT_LEGACY = {"manual": MODE_MANUAL, "auto": MODE_AUTO}
+_DUCT_PROGRAM = {"manual": MODE_MANUAL, "auto": E42A_DFAN_AUTO_MODE, "cycle": MODE_CYCLE}
 
 # VSCTL002 Port1 metadata: one selected accessory may expose two terminals.
 E25_TERMINALS: dict[int, frozenset[Control]] = {
@@ -24,9 +33,9 @@ E25_TERMINALS: dict[int, frozenset[Control]] = {
 
 def selected_controls(device: DeviceInfo, selection: int | None) -> frozenset[Control]:
     """Keep other controller models' existing controls; E25 needs reported proof."""
-    if device.device_type != "controller":
+    if device.mqtt_route is None or device.device_type != "controller":
         return frozenset()
-    if client_model_token(device.client_id) == "VSCTL002":
+    if device.model_token == MODEL_E25:
         return E25_TERMINALS.get(selection, frozenset()) if type(selection) is int else frozenset()
     return frozenset({"light", "cFan", "dFan"})
 
@@ -34,11 +43,29 @@ def selected_controls(device: DeviceInfo, selection: int | None) -> frozenset[Co
 def control_is_selected(coordinator: VivosunCoordinator, device_id: str, control: Control) -> bool:
     """Retain other controllers' behavior while gating exact E25 terminals."""
     device = coordinator.get_device(device_id)
-    if device is None or device.device_type != "controller":
+    if device is None or device.mqtt_route is None or device.device_type != "controller":
         return False
-    if client_model_token(device.client_id) != "VSCTL002":
+    if device.model_token != MODEL_E25:
         return True
     return control in coordinator.selected_controls(device_id)
+
+
+def controller_modes(device: DeviceInfo | None, control: Control) -> Mapping[str, int]:
+    if device is None or device.device_type != "controller":
+        return {}
+    if control == "dFan":
+        return _DUCT_PROGRAM if device.model_token in _DUCT_PROGRAM_MODELS else _DUCT_LEGACY
+    return _MANUAL_CYCLE if device.model_token in _PROGRAM_MODELS else {}
+
+
+def selected_modes(coordinator: VivosunCoordinator, device_id: str, control: Control) -> Mapping[str, int]:
+    if not control_is_selected(coordinator, device_id, control):
+        return {}
+    return controller_modes(coordinator.get_device(device_id), control)
+
+
+def mode_name(modes: Mapping[str, int], value: object) -> str | None:
+    return next((name for name, code in modes.items() if type(value) is int and value == code), None)
 
 
 def require_selected_control(coordinator: VivosunCoordinator, device_id: str, control: Control) -> None:

@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_call_later
 
-from .models import client_model_token
-
 if TYPE_CHECKING:
     import asyncio
     from collections.abc import Callable, Sequence
@@ -35,9 +33,9 @@ def watch_devices(
     factory: Callable[[DeviceInfo], Sequence[Entity]],
     *,
     cameras: bool = False,
+    allow_unrouted: bool = False,
     control_platform: EntityPlatform | None = None,
 ) -> None:
-    """Add discoveries, retiring only confirmed deselected E25 platform controls."""
     seen: set[str] = set()
     active_e25: dict[str, dict[str, Entity]] = {}
     pending_e25: dict[str, DeviceInfo] = {}
@@ -53,9 +51,11 @@ def watch_devices(
         while pending_e25 and not unloaded:
             device_id, device = pending_e25.popitem()
             try:
-                candidates = {entity.unique_id: entity for entity in factory(device)
-                              if entity.unique_id is not None}
-                active = active_e25.setdefault(device_id, {})
+                candidates: dict[str, Entity] = {}
+                if device.mqtt_route is not None and device.model_token == "VSCTL002":
+                    candidates = {entity.unique_id: entity for entity in factory(device)
+                                  if entity.unique_id is not None}
+                active = active_e25[device_id]
                 for unique_id, entity in tuple(active.items()):
                     if entity.entity_id is None or control_platform.entities.get(entity.entity_id) is not entity:
                         del active[unique_id]
@@ -129,10 +129,15 @@ def watch_devices(
         if unloaded:
             return
         for device in devices:
-            if control_platform is not None and client_model_token(device.client_id) == "VSCTL002":
+            if control_platform is not None and (
+                device.model_token == "VSCTL002" or device.device_id in active_e25
+            ):
+                active_e25.setdefault(device.device_id, {})
                 retry_e25.pop(device.device_id, None)
                 retry_counts.pop(device.device_id, None)
                 pending_e25[device.device_id] = device
+                continue
+            if not cameras and not allow_unrouted and device.mqtt_route is None:
                 continue
             if device.device_id in seen:
                 continue

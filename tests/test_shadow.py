@@ -12,7 +12,6 @@ from custom_components.vivosun_growhub.shadow import (
     ShadowParseError,
     build_cfan_level_payload,
     build_cfan_oscillate_payload,
-    build_dfan_auto_mode_payload,
     build_dfan_auto_threshold_payload,
     build_dfan_level_payload,
     build_dhmdf_on_payload,
@@ -316,7 +315,6 @@ def test_non_level_payload_builders_match_required_structure() -> None:
     assert build_dhmdf_target_payload(6000) == {
         "state": {"desired": {"dhmdf": {"auto": {"tHumi": 6000}}}}
     }
-    assert build_dfan_auto_mode_payload(True) == {"state": {"desired": {"dFan": {"mode": 1}}}}
     assert build_dfan_auto_threshold_payload("tMax", 2800) == {
         "state": {"desired": {"dFan": {"auto": {"tMax": 2800}}}}
     }
