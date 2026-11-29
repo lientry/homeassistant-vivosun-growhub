@@ -2297,9 +2297,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 ):
                     document = self._parse_json_object(payload)
                     device = self.get_device(device_id)
-                    parsed_shadow = parse_shadow_document(document)
                     if device is None or device.mqtt_route is None:
                         return
+                    parsed_shadow = parse_shadow_document(
+                        document, heater_uses_state_power=device.heater_uses_state_power,
+                    )
                     if topic.endswith("/update/accepted") and await self._accept_delayed_shadow_ack(
                         device_id, device.mqtt_route.thing, document,
                     ):

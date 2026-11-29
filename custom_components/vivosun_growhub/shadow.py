@@ -247,10 +247,10 @@ class ChannelSensorState(TypedDict, total=False):
     rssi: int | None
 
 
-def parse_shadow_document(document: dict[str, object]) -> ShadowV1State:
+def parse_shadow_document(document: dict[str, object], *, heater_uses_state_power: bool = False) -> ShadowV1State:
     """Parse a full shadow payload (`get/accepted` or `update/documents`)."""
     reported = _extract_reported(document)
-    return parse_reported_fragment(reported)
+    return parse_reported_fragment(reported, heater_uses_state_power=heater_uses_state_power)
 
 
 def extract_shadow_reported(document: dict[str, object]) -> dict[str, object] | None:
@@ -312,7 +312,9 @@ def accepted_desired_light_level_timestamp(document: dict[str, object]) -> int |
     return response_timestamp if type(response_timestamp) is int and response_timestamp >= 0 else None
 
 
-def parse_reported_fragment(reported_fragment: dict[str, object]) -> ShadowV1State:
+def parse_reported_fragment(
+    reported_fragment: dict[str, object], *, heater_uses_state_power: bool = False,
+) -> ShadowV1State:
     """Parse partial/full reported-like fragments into normalized v1 state."""
     parsed: ShadowV1State = {
         "reported_supported": {
@@ -349,7 +351,7 @@ def parse_reported_fragment(reported_fragment: dict[str, object]) -> ShadowV1Sta
 
     heat_raw = _as_dict(reported_fragment.get(SHADOW_KEY_HEATER))
     if heat_raw is not None:
-        parsed["heat"] = _parse_heat_state(heat_raw)
+        parsed["heat"] = _parse_heat_state(heat_raw, uses_state_power=heater_uses_state_power)
 
     aircd_raw = _as_dict(reported_fragment.get(SHADOW_KEY_AIRCON))
     if aircd_raw is not None:
@@ -365,12 +367,14 @@ def parse_reported_fragment(reported_fragment: dict[str, object]) -> ShadowV1Sta
     return parsed
 
 
-def parse_shadow_delta_payload(delta_payload: dict[str, object]) -> ShadowV1State:
+def parse_shadow_delta_payload(
+    delta_payload: dict[str, object], *, heater_uses_state_power: bool = False,
+) -> ShadowV1State:
     """Parse update delta payloads where fields are under the root `state` key."""
     state = _as_dict(delta_payload.get(SHADOW_ROOT_STATE))
     if state is None:
         return {}
-    return parse_reported_fragment(state)
+    return parse_reported_fragment(state, heater_uses_state_power=heater_uses_state_power)
 
 
 def parse_channel_sensor_payload(payload: bytes) -> ChannelSensorState:
@@ -535,6 +539,16 @@ def build_heat_mode_payload(mode: int) -> dict[str, object]:
 def build_heat_target_payload(target_temp: int) -> dict[str, object]:
     """Build desired heater auto target temperature (raw, scaled by 100)."""
     return _build_desired_payload(SHADOW_KEY_HEATER, {"targetTemp": target_temp})
+
+
+def build_heat_state_payload(on: bool) -> dict[str, object]:
+    """Set power on heaters that report it as ``state`` (e.g. AeroFlux VSHTW72)."""
+    return _build_desired_payload(SHADOW_KEY_HEATER, {"state": int(on)})
+
+
+def build_heat_ttemp_payload(target_temp: int) -> dict[str, object]:
+    """Set the target on heaters that report it as ``tTemp`` (centi-degrees Celsius)."""
+    return _build_desired_payload(SHADOW_KEY_HEATER, {"tTemp": target_temp})
 
 
 def build_aircd_on_payload(on: bool) -> dict[str, object]:
@@ -716,7 +730,7 @@ def _parse_dhmdf_state(dhmdf: dict[str, object]) -> DehumidifierState:
     return result
 
 
-def _parse_heat_state(heat: dict[str, object]) -> HeaterState:
+def _parse_heat_state(heat: dict[str, object], *, uses_state_power: bool) -> HeaterState:
     result: HeaterState = {}
     manu = _as_dict(heat.get(SHADOW_KEY_MANU))
     manual_level = _as_int(manu.get(SHADOW_KEY_LEVEL)) if manu is not None else None
@@ -731,8 +745,9 @@ def _parse_heat_state(heat: dict[str, object]) -> HeaterState:
         result["mode"] = _as_int(heat[SHADOW_KEY_MODE])
     if "state" in heat:
         result["state"] = _as_int(heat["state"])
-    if "targetTemp" in heat:
-        result["target_temp"] = _normalize_sentinel_int(_as_int(heat["targetTemp"]))
+    target_key = "tTemp" if uses_state_power else "targetTemp"
+    if target_key in heat:
+        result["target_temp"] = _normalize_sentinel_int(_as_int(heat[target_key]))
     return result
 
 

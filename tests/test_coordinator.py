@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, ClassVar, cast
 
 import pytest
+from homeassistant.components.climate.const import HVACAction, HVACMode
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -20,6 +21,8 @@ from custom_components.vivosun_growhub.api import VivosunApiClient
 from custom_components.vivosun_growhub.aws_auth import AWS_CREDENTIAL_REFRESH_SKEW, AwsCredentials
 from custom_components.vivosun_growhub.camera import VivosunGrowCamEntity
 from custom_components.vivosun_growhub.camera import async_setup_entry as async_setup_camera
+from custom_components.vivosun_growhub.climate import VivosunHeaterClimateEntity
+from custom_components.vivosun_growhub.climate import async_setup_entry as async_setup_climate
 from custom_components.vivosun_growhub.const import (
     CONF_CAMERA_IPS,
     DOMAIN,
@@ -64,6 +67,7 @@ if TYPE_CHECKING:
     import aiohttp
     from homeassistant.components.sensor import SensorEntity
     from homeassistant.core import HomeAssistant, State
+    from homeassistant.helpers.entity import Entity
     from pytest import MonkeyPatch
 
 
@@ -1901,6 +1905,92 @@ async def test_coordinator_mqtt_callbacks_update_shadow_and_sensor_state(
     assert device_sensors["inHumi"] == 5500
 
     await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize(
+    ("model", "report", "target", "action", "on_payload", "target_payload", "off_payload"),
+    [
+        (
+            "vshtw72",
+            b'{"state":{"reported":{"connected":true,"heat":{"state":1}}}}',
+            None,
+            None,
+            b'{"state":{"desired":{"heat":{"state":1}}}}',
+            b'{"state":{"desired":{"heat":{"tTemp":1900}}}}',
+            b'{"state":{"desired":{"heat":{"state":0}}}}',
+        ),
+        (
+            "VSHTW70",
+            b'{"state":{"reported":{"connected":true,"heat":{"mode":0,"state":1,"tTemp":2327}}}}',
+            23.27,
+            None,
+            b'{"state":{"desired":{"heat":{"state":1}}}}',
+            b'{"state":{"desired":{"heat":{"tTemp":1900}}}}',
+            b'{"state":{"desired":{"heat":{"state":0}}}}',
+        ),
+        (
+            "VSHTLEGACY1",
+            b'{"state":{"reported":{"connected":true,"heat":{"on":1,"state":1,"targetTemp":1900,"tTemp":null}}}}',
+            19.0,
+            HVACAction.HEATING,
+            b'{"state":{"desired":{"heat":{"on":1}}}}',
+            b'{"state":{"desired":{"heat":{"targetTemp":1900}}}}',
+            b'{"state":{"desired":{"heat":{"on":0}}}}',
+        ),
+    ],
+    ids=["w72-initial-sparse", "w70-paired-report", "legacy-mixed-null"],
+)
+async def test_heater_mqtt_protocol_is_selected_by_model(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+    model: str,
+    report: bytes,
+    target: float | None,
+    action: HVACAction | None,
+    on_payload: bytes,
+    target_payload: bytes,
+    off_payload: bytes,
+) -> None:
+    api = _ApiStub()
+    api.devices = [replace(
+        api.devices[0], model=model, device_type="heater",
+        mqtt_route=MqttRoute("heater-thing", "topic/heater"),
+    )]
+    aws = _AwsAuthStub()
+    aws.queue_credentials(_credentials(datetime.now(tz=UTC) + timedelta(hours=1)))
+    _patch_coordinator_deps(monkeypatch, api, aws)
+
+    entry = MockConfigEntry(domain=DOMAIN, title="Test heater", data={})
+    entry.add_to_hass(hass)
+    coordinator = VivosunCoordinator(hass, object(), email="offline@example.invalid", password="unused")
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry_id=entry.entry_id, coordinator=coordinator)
+    await coordinator.async_start()
+    try:
+        mqtt = _MqttStub.instances[0]
+        added: list[Entity] = []
+        await async_setup_climate(hass, entry, added.extend)
+        assert len(added) == 1
+        heater = added[0]
+        assert isinstance(heater, VivosunHeaterClimateEntity)
+
+        assert heater.hvac_mode == HVACMode.OFF
+        assert heater.native_target_temperature is None
+        await mqtt.emit("$aws/things/heater-thing/shadow/get/accepted", report)
+        assert heater.hvac_mode == HVACMode.HEAT
+        assert heater.native_target_temperature == target
+        assert heater.hvac_action == action
+
+        initial_count = len(mqtt.published)
+        await heater.async_turn_on()
+        await heater.async_set_temperature(temperature=19)
+        await heater.async_turn_off()
+        assert mqtt.published[initial_count:] == [
+            ("$aws/things/heater-thing/shadow/update", on_payload, 0, False),
+            ("$aws/things/heater-thing/shadow/update", target_payload, 0, False),
+            ("$aws/things/heater-thing/shadow/update", off_payload, 0, False),
+        ]
+    finally:
+        await coordinator.async_shutdown()
 
 
 async def test_spectrum_requires_current_manual_reports_after_reconnect(

@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from .devices import MODEL_THB1
+from .devices import MODEL_THB1, MODEL_W70, MODEL_W72
 
 if TYPE_CHECKING:
     from .coordinator import VivosunCoordinator
@@ -56,6 +56,10 @@ class DeviceInfo:
     @property
     def model_token(self) -> str:
         return self.model.upper()
+
+    @property
+    def heater_uses_state_power(self) -> bool:
+        return self.model_token in (MODEL_W70, MODEL_W72)
 
 
 def infer_device_type(name: str, model: str = "", *, client_id: str = "") -> str:

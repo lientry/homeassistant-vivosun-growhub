@@ -16,6 +16,8 @@ from custom_components.vivosun_growhub.shadow import (
     build_dfan_level_payload,
     build_dhmdf_on_payload,
     build_dhmdf_target_payload,
+    build_heat_state_payload,
+    build_heat_ttemp_payload,
     build_light_level_payload,
     build_light_mode_payload,
     build_light_spectrum_payload,
@@ -416,3 +418,39 @@ def test_h09_reported_shadow_target_and_explicit_unavailable() -> None:
         "target_humidity": None
     }
     assert parse_reported_fragment({"hmdf": {"mode": 2}})["hmdf"] == {"mode": 2}
+
+
+def test_parse_heat_state_ttemp_schema_from_standalone_aeroflux() -> None:
+    # Captured reported heat slice from a standalone AeroFlux (VSHTW72).
+    document: dict[str, object] = {
+        "state": {
+            "reported": {
+                "connected": True,
+                "heat": {"mode": 0, "inPlan": 0, "state": 1, "pause": 0, "tTemp": 1670, "minTemp": 1600},
+            }
+        }
+    }
+    parsed = parse_shadow_document(document, heater_uses_state_power=True)
+    assert parsed["heat"] == {"mode": 0, "state": 1, "target_temp": 1670}
+    assert parse_shadow_document(document)["heat"] == {"mode": 0, "state": 1}
+
+
+def test_parse_heat_ttemp_partial_updates_stay_sparse() -> None:
+    target_only = parse_shadow_delta_payload(
+        {"state": {"heat": {"tTemp": 1440, "targetTemp": None}}}, heater_uses_state_power=True,
+    )
+    assert target_only["heat"] == {"target_temp": 1440}
+
+    power_only = parse_shadow_delta_payload(
+        {"state": {"heat": {"state": 0, "targetTemp": None}}}, heater_uses_state_power=True,
+    )
+    assert power_only["heat"] == {"state": 0}
+
+    legacy = parse_reported_fragment({"heat": {"targetTemp": 2350}})
+    assert legacy["heat"] == {"target_temp": 2350}
+
+
+def test_state_power_heater_payload_builders() -> None:
+    assert build_heat_state_payload(True) == {"state": {"desired": {"heat": {"state": 1}}}}
+    assert build_heat_state_payload(False) == {"state": {"desired": {"heat": {"state": 0}}}}
+    assert build_heat_ttemp_payload(1444) == {"state": {"desired": {"heat": {"tTemp": 1444}}}}
