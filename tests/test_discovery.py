@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -14,7 +15,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.discovery import watch_devices, watch_gardens
 from custom_components.vivosun_growhub.gardens import Garden, GardenInventory
-from custom_components.vivosun_growhub.models import DeviceInfo
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -23,7 +24,9 @@ if TYPE_CHECKING:
 
 
 def _device(device_id: str) -> DeviceInfo:
-    return DeviceInfo(device_id, device_id, device_id, device_id, True, 0, "controller")
+    return DeviceInfo(
+        device_id, model_from_client_id(device_id), MqttRoute(device_id, device_id), device_id, True, 0, "controller"
+    )
 
 
 class _Coordinator:
@@ -132,6 +135,26 @@ async def test_factory_and_callback_failures_recover_without_poisoning_native_re
     assert not coordinator._listeners
     coordinator.notify(_device("d"))
     assert registry.async_get_entity_id("sensor", DOMAIN, "garden-test-d") is None
+
+
+async def test_route_free_inventory_does_not_create_existing_mqtt_entities(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, title="Account", data={})
+    entry.add_to_hass(hass)
+    coordinator = _Coordinator()
+    device = _device("one")
+    unrouted = replace(device, mqtt_route=None)
+    coordinator.devices = [unrouted]
+    added: list[SensorEntity] = []
+    watch_devices(entry, coordinator, added.extend, lambda candidate: [_DiscoveredSensor(candidate.device_id)])
+    try:
+        assert added == []
+        coordinator.notify(device)
+        assert [entity.unique_id for entity in added] == ["garden-test-one"]
+        coordinator.notify(unrouted)
+        coordinator.notify(device)
+        assert len(added) == 1
+    finally:
+        await entry._async_process_on_unload(hass)
 
 
 async def test_garden_additions_batch_and_retry_without_losing_dynamic_sources(hass: HomeAssistant) -> None:

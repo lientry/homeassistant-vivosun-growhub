@@ -19,7 +19,13 @@ from custom_components.vivosun_growhub.fan import async_setup_entry as setup_fan
 from custom_components.vivosun_growhub.humidifier import async_setup_entry as setup_humidifiers
 from custom_components.vivosun_growhub.light import async_setup_entry as setup_lights
 from custom_components.vivosun_growhub.model_metadata import support_capture_model_metadata
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData, infer_device_type
+from custom_components.vivosun_growhub.models import (
+    DeviceInfo,
+    MqttRoute,
+    RuntimeData,
+    infer_device_type,
+    model_from_client_id,
+)
 from custom_components.vivosun_growhub.number import async_setup_entry as setup_numbers
 from custom_components.vivosun_growhub.ports import A10_PORTS, PORTS_BY_MODEL, build_manual_port_payload
 from custom_components.vivosun_growhub.select import async_setup_entry as setup_selects
@@ -36,9 +42,10 @@ _CLIENT_ID = "vivosun-VSPLUGA10-account-a10"
 
 
 def test_a10_model_token_wins_over_growhub_name() -> None:
-    assert infer_device_type("GrowHub A10", _CLIENT_ID) == "a10"
-    assert infer_device_type("GrowHub controller", _CLIENT_ID) == "a10"
-    assert infer_device_type("GrowHub E42A", "vivosun-VSCTLE42A-acct-id") == "controller"
+    assert infer_device_type("GrowHub A10", "VSPLUGA10") == "a10"
+    assert infer_device_type("GrowHub controller", "VSPLUGA10") == "a10"
+    assert infer_device_type("GrowHub E42A", "VSCTLE42A") == "controller"
+    assert infer_device_type("GrowHub A22", "VSPLUGA22") == "a22"
 
 
 def test_a10_metadata_and_ports() -> None:
@@ -54,11 +61,18 @@ def test_a10_metadata_and_ports() -> None:
 async def _setup(hass: object) -> tuple[object, MockConfigEntry, DeviceInfo]:
     from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 
-    device_type = infer_device_type("GrowHub A10", _CLIENT_ID)
     device = DeviceInfo(
-        "a10-1", _CLIENT_ID, "topic/a10", "GrowHub A10", True, 0, device_type, supports_point_log=False
+        "a10-1",
+        model_from_client_id(_CLIENT_ID),
+        MqttRoute(_CLIENT_ID, "vivosun/topic/a10"),
+        "GrowHub A10",
+        True,
+        0,
+        "a10",
+        supports_point_log=False,
     )
-    coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
+    coordinator = VivosunCoordinator(hass, cast("aiohttp.ClientSession", object()),
+                                    email="offline@example.com", password="unused")
     coordinator._devices = [device]
     coordinator._build_topic_maps()
     coordinator._support_capture = type("Capture", (), {"record": lambda *a, **kw: None})()
@@ -101,12 +115,12 @@ async def test_a10_creates_one_outlet_and_no_controller_entities(hass: object, m
 
 
 async def test_a10_reported_outlet_and_guarded_writes(hass: object) -> None:
-    coordinator, entry, device = await _setup(hass)
+    coordinator, entry, _ = await _setup(hass)
     switches: list = []
     await setup_switches(hass, entry, switches.extend)
     outlet = switches[0]
-    topic = f"$aws/things/{device.client_id}/shadow/update/accepted"
-    get_topic = f"$aws/things/{device.client_id}/shadow/get/accepted"
+    topic = f"$aws/things/{_CLIENT_ID}/shadow/update/accepted"
+    get_topic = f"$aws/things/{_CLIENT_ID}/shadow/get/accepted"
 
     async def deliver(document: dict[str, object], on_topic: str = topic) -> None:
         await coordinator._handle_mqtt_publish(on_topic, json.dumps(document).encode(), 1)

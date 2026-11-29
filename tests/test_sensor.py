@@ -17,7 +17,8 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub import sensor as sensor_module
 from custom_components.vivosun_growhub.const import DOMAIN
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData, model_from_client_id
 from custom_components.vivosun_growhub.sensor import (
     VivosunChannelSensorEntity,
     async_setup_entry,
@@ -40,8 +41,8 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         self.data: dict[str, object] = {}
         self._device = DeviceInfo(
             device_id=_DEV_ID,
-            client_id=client_id,
-            topic_prefix="prefix",
+            model=model_from_client_id(client_id),
+            mqtt_route=MqttRoute(client_id, "prefix"),
             name="GrowHub",
             online=True,
             scene_id=66078,
@@ -123,12 +124,12 @@ async def test_sensor_values_scale_and_map_correctly(hass: HomeAssistant) -> Non
     coordinator.data = {
         "sensors": {
             _DEV_ID: {
-                "inTemp": 2345,
-                "inHumi": 6012,
-                "inVpd": 145,
-                "outTemp": 1876,
-                "outHumi": 5234,
-                "outVpd": 98,
+                "probe_temperature": 2345,
+                "probe_humidity": 6012,
+                "probe_vpd": 145,
+                "built_in_temperature": 1876,
+                "built_in_humidity": 5234,
+                "built_in_vpd": 98,
                 "coreTemp": 3839,
                 "rssi": -35,
             },
@@ -172,13 +173,11 @@ async def test_sensor_values_scale_and_map_correctly(hass: HomeAssistant) -> Non
 
 
 async def test_sensor_vpd_fallback_from_temperature_and_humidity(hass: HomeAssistant) -> None:
-    coordinator = _StubCoordinator(client_id="vivosun-VSCTL001-acc-dev-1")
-    coordinator.data = {
-        "sensors": {_DEV_ID: {
-            "inTemp": 2500, "inHumi": 6000,
-            "outTemp": 2000, "outHumi": 5000,
-        }},
-    }
+    coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
+    coordinator._devices = [_StubCoordinator(client_id="vivosun-VSCTL001-acc-dev-1").device]
+    coordinator._build_topic_maps()
+    topic = "prefix/channel/app"
+    await coordinator._handle_mqtt_publish(topic, b'{"inTemp":2500,"inHumi":6000,"outTemp":2000,"outHumi":5000}', 1)
     entry = MockConfigEntry(domain=DOMAIN, title="t", data={}, options={"temp_unit": "fahrenheit"})
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(
         entry_id=entry.entry_id, coordinator=cast("object", coordinator)
@@ -194,26 +193,27 @@ async def test_sensor_vpd_fallback_from_temperature_and_humidity(hass: HomeAssis
     assert outside.native_value == 1.17
     assert inside.extra_state_attributes == {"quantity": "vpd", "source": "computed"}
 
-    coordinator.data["sensors"] = {_DEV_ID: {"inTemp": 2500, "inHumi": 6000, "inVpd": 0}}
+    await coordinator._handle_mqtt_publish(topic, b'{"inVpd":0}', 1)
     assert inside.native_value == 0.0
     assert inside.extra_state_attributes == {"quantity": "vpd", "source": "reported"}
 
-    coordinator.data["sensors"] = {_DEV_ID: {"inTemp": 2500, "inHumi": -6666}}
+    await coordinator._handle_mqtt_publish(topic, b'{"inVpd":-6666,"inHumi":-6666}', 1)
     assert inside.native_value is None
     assert inside.extra_state_attributes == {"quantity": "vpd", "source": "unavailable"}
+    await coordinator.async_shutdown()
 
 
-async def test_sensor_aliases_map_e42a_plus_channel_keys(hass: HomeAssistant) -> None:
-    coordinator = _StubCoordinator()
+async def test_sensor_e42a_plus_uses_physical_roles_with_legacy_ids(hass: HomeAssistant) -> None:
+    coordinator = _StubCoordinator(client_id="vivosun-VSCTLE42AP-acc-dev-1")
     coordinator.data = {
         "sensors": {
             _DEV_ID: {
-                "bTemp": 2345,
-                "bHumi": 6012,
-                "bVpd": 145,
-                "pTemp": 1876,
-                "pHumi": 5234,
-                "pVpd": 98,
+                "built_in_temperature": 2345,
+                "built_in_humidity": 6012,
+                "built_in_vpd": 145,
+                "probe_temperature": 1876,
+                "probe_humidity": 5234,
+                "probe_vpd": 98,
             },
         },
         "shadows": {_DEV_ID: {"connection": {"connected": True}}},
@@ -237,6 +237,8 @@ async def test_sensor_aliases_map_e42a_plus_channel_keys(hass: HomeAssistant) ->
     assert entity_by_unique_id[f"vivosun_growhub_{_DEV_ID}_outTemp"].native_value == 23.45
     assert entity_by_unique_id[f"vivosun_growhub_{_DEV_ID}_outHumi"].native_value == 60.12
     assert entity_by_unique_id[f"vivosun_growhub_{_DEV_ID}_outVpd"].native_value == 1.45
+    assert entity_by_unique_id[f"vivosun_growhub_{_DEV_ID}_inTemp"].name == "Probe Temperature"
+    assert entity_by_unique_id[f"vivosun_growhub_{_DEV_ID}_outTemp"].name == "Built-in Temperature"
 
 
 async def test_sensor_normalized_sentinel_none_maps_to_unavailable(hass: HomeAssistant) -> None:
@@ -244,12 +246,12 @@ async def test_sensor_normalized_sentinel_none_maps_to_unavailable(hass: HomeAss
     coordinator.data = {
         "sensors": {
             _DEV_ID: {
-                "inTemp": None,
-                "inHumi": None,
-                "inVpd": None,
-                "outTemp": None,
-                "outHumi": None,
-                "outVpd": None,
+                "probe_temperature": None,
+                "probe_humidity": None,
+                "probe_vpd": None,
+                "built_in_temperature": None,
+                "built_in_humidity": None,
+                "built_in_vpd": None,
                 "coreTemp": None,
                 "rssi": None,
             },
@@ -276,7 +278,7 @@ async def test_sensor_normalized_sentinel_none_maps_to_unavailable(hass: HomeAss
 
 async def test_sensor_ignores_stale_unit_option_and_keeps_celsius_native(hass: HomeAssistant) -> None:
     coordinator = _StubCoordinator()
-    coordinator.data = {"sensors": {_DEV_ID: {"inTemp": 2500, "outTemp": 1000}}}
+    coordinator.data = {"sensors": {_DEV_ID: {"probe_temperature": 2500, "built_in_temperature": 1000}}}
 
     celsius_entry = MockConfigEntry(domain=DOMAIN, title="t", data={}, options={"temp_unit": "celsius"})
     celsius_runtime = RuntimeData(entry_id=celsius_entry.entry_id, coordinator=cast("object", coordinator))
@@ -317,7 +319,7 @@ async def test_native_sensor_platform_uses_home_assistant_display_units(
 ) -> None:
     hass.config.units = units
     coordinator = _StubCoordinator()
-    coordinator.data = {"sensors": {_DEV_ID: {"inTemp": 2500}}}
+    coordinator.data = {"sensors": {_DEV_ID: {"probe_temperature": 2500}}}
     entry = MockConfigEntry(domain=DOMAIN, data={}, options={"temp_unit": "fahrenheit"})
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(
         entry_id=entry.entry_id, coordinator=cast("object", coordinator),
@@ -415,7 +417,6 @@ def test_compute_light_schedule_small_wire_seconds_do_not_become_minutes(monkeyp
     }
 
     info = sensor_module._compute_light_schedule(content)
-    # Legacy arithmetic incorrectly treated 1200 seconds as 20 hours.
     assert info["state"] == "off"
     assert (info["on_time"], info["off_time"], info["on_hours"]) == ("00:00", "00:20", 0.3)
     assert info["remaining_hours"] == 4.6

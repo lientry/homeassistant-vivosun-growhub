@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, cast
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN
-from .devices import NO_MQTT_DEVICE_TYPES
+from .shadow import cfan_shadow_to_percentage, dfan_shadow_to_percentage
 
 if TYPE_CHECKING:
     from .coordinator import VivosunCoordinator
@@ -23,16 +23,16 @@ def build_device_info(coordinator: VivosunCoordinator, device_id: str) -> Device
         identifiers={(DOMAIN, device.device_id)},
         name=device.name,
         manufacturer="VIVOSUN",
-        model=_model_from_client_id(device.client_id),
+        model=device.model,
     )
 
 
 def is_entity_available(coordinator: VivosunCoordinator, device_id: str) -> bool:
     """Return availability based on MQTT state and per-device shadow connectivity."""
-    device = coordinator.get_device(device_id)
-    if device is not None and device.device_type in NO_MQTT_DEVICE_TYPES:
-        return True
     if not coordinator.is_mqtt_connected:
+        return False
+    device = coordinator.get_device(device_id)
+    if device is None or device.mqtt_route is None:
         return False
 
     data = coordinator.data
@@ -78,10 +78,6 @@ def shadow_slice(coordinator: VivosunCoordinator, device_id: str, key: str) -> M
     return cast("Mapping[str, object]", value)
 
 
-def shadow_reported(coordinator: VivosunCoordinator, device_id: str) -> Mapping[str, object]:
-    return shadow_slice(coordinator, device_id, "reported_supported")
-
-
 def sensor_slice(coordinator: VivosunCoordinator, device_id: str) -> Mapping[str, object]:
     """Extract sensor state for a specific device."""
     data = coordinator.data
@@ -99,8 +95,30 @@ def sensor_slice(coordinator: VivosunCoordinator, device_id: str) -> Mapping[str
     return cast("Mapping[str, object]", device_sensors)
 
 
-def _model_from_client_id(client_id: str) -> str:
-    parts = client_id.split("-")
-    if len(parts) >= 2 and parts[1]:
-        return parts[1]
-    return client_id
+def cycle_attributes(channel: str, state: Mapping[str, object]) -> dict[str, object]:
+    """Display reported stored targets, never the current output or schedule phase."""
+    raw = state.get("cycle")
+    if not isinstance(raw, Mapping):
+        return {}
+    values: dict[str, object] = {}
+    for wire, label in (("onDur", "on_minutes"), ("offDur", "off_minutes")):
+        seconds = raw.get(wire)
+        if type(seconds) is int and seconds >= 0 and seconds % 60 == 0:
+            values[label] = seconds // 60
+    if channel == "light":
+        for wire, label in (("lv", "on_brightness_percent"), ("spec", "on_spectrum")):
+            value = raw.get(wire)
+            if type(value) is int and 0 <= value <= 100:
+                values[label] = value
+        rate = raw.get("rate")
+        if type(rate) is int and rate in (0, 600):
+            values["sunrise_sunset_enabled"] = rate == 600
+    else:
+        convert = cfan_shadow_to_percentage if channel == "cFan" else dfan_shadow_to_percentage
+        for wire, label in (("lvOn", "on_speed_percent"), ("lvOff", "off_speed_percent")):
+            value = raw.get(wire)
+            if type(value) is int and 0 <= value <= 100:
+                speed = convert(value)
+                if speed is not None:
+                    values[label] = speed
+    return {"cycle_settings": values} if values else {}

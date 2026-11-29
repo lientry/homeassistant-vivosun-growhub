@@ -9,7 +9,7 @@ from discovery_stubs import DiscoveryCoordinatorStub
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.switch import VivosunControlSwitch, async_setup_entry
 
 if TYPE_CHECKING:
@@ -33,8 +33,8 @@ class _StubCoordinator(DiscoveryCoordinatorStub):
         }
         self._device = DeviceInfo(
             device_id=_DEV_ID,
-            client_id="vivosun-VSCBC80-acc-dev-1",
-            topic_prefix="prefix",
+            model='VSCBC80',
+            mqtt_route=MqttRoute("vivosun-VSCBC80-acc-dev-1", "prefix"),
             name="VCure C80",
             online=True,
             scene_id=0,

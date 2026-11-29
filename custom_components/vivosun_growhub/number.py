@@ -11,10 +11,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import VivosunCoordinator
-from .devices import MODEL_A22
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available
-from .models import client_model_token
 from .ports import A22_PORTS
 from .vseed import SETTING_LIMITS, STAGES, command, reported_seed
 
@@ -47,7 +45,7 @@ async def async_setup_entry(
         if device.device_type == "vseed":
             return [VivosunSeedSettingNumber(coordinator, device.device_id, phase, key)
                     for phase in (1, 2, 3) for key in _SETTINGS]
-        if client_model_token(device.client_id) == MODEL_A22:
+        if device.model_token == "VSPLUGA22":
             return [VivosunA22Number(coordinator, device.device_id, port, field)
                     for port in A22_PORTS
                     for field in ("onDur", "offDur", "tMin", "tMax", "hMin", "hMax")]

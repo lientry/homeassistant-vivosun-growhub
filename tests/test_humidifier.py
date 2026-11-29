@@ -14,7 +14,7 @@ from custom_components.vivosun_growhub.humidifier import (
     VivosunHumidifierEntity,
     async_setup_entry,
 )
-from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.shadow import (
     build_dhmdf_on_payload,
     build_dhmdf_target_payload,
@@ -38,8 +38,8 @@ _DEHUMIDIFIER_DEV_ID = "dehumidifier-1"
 def _humidifier_device() -> DeviceInfo:
     return DeviceInfo(
         device_id=_HUMIDIFIER_DEV_ID,
-        client_id="vivosun-VSHMDH19-acc-humidifier-1",
-        topic_prefix="prefix/humidifier",
+        model='VSHMDH19',
+        mqtt_route=MqttRoute("vivosun-VSHMDH19-acc-humidifier-1", "prefix/humidifier"),
         name="AeroStream H19",
         online=True,
         scene_id=66078,
@@ -50,8 +50,8 @@ def _humidifier_device() -> DeviceInfo:
 def _dehumidifier_device() -> DeviceInfo:
     return DeviceInfo(
         device_id=_DEHUMIDIFIER_DEV_ID,
-        client_id="vivosun-VSDRYD12-acc-dehumidifier-1",
-        topic_prefix="prefix/dehumidifier",
+        model='VSDRYD12',
+        mqtt_route=MqttRoute("vivosun-VSDRYD12-acc-dehumidifier-1", "prefix/dehumidifier"),
         name="AeroDrain D12",
         online=True,
         scene_id=66079,
@@ -249,8 +249,8 @@ async def test_h09_controls_use_captured_protocol_without_changing_legacy(
 ) -> None:
     h09 = DeviceInfo(
         device_id=_HUMIDIFIER_DEV_ID,
-        client_id="vivosun-VSHUMH09-acc-humidifier-1",
-        topic_prefix="prefix/humidifier",
+        model='VSHUMH09',
+        mqtt_route=MqttRoute("vivosun-VSHUMH09-acc-humidifier-1", "prefix/humidifier"),
         name="AeroStream H09",
         online=True,
         scene_id=66078,

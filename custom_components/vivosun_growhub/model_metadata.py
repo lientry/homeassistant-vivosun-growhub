@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from .models import client_model_token
+from .models import model_from_client_id
 
 _MODEL_METADATA_BY_TOKEN: dict[str, dict[str, object]] = {
     "VSPLUGA10": {
@@ -78,21 +78,21 @@ _MODEL_METADATA_BY_TOKEN: dict[str, dict[str, object]] = {
         "device_type": "controller",
         "comm_mode_list": ["MQTT"],
         "channel_param_key": {
-            "0": {"temp": "bTemp", "humi": "bHumi"},
-            "1": {"temp": "pTemp", "humi": "pHumi"},
+            "0": {"temp": "outTemp", "humi": "outHumi"},
+            "1": {"temp": "inTemp", "humi": "inHumi"},
         },
         "data_upload_groups": [
             {
                 "group_name": "Inside",
                 "group_type": "CLIMATE",
                 "shadow_channel": 0,
-                "data_keys": ["pTemp", "pHumi", "pVpd"],
+                "data_keys": ["inTemp", "inHumi", "inVpd"],
             },
             {
                 "group_name": "Outside",
                 "group_type": "CLIMATE",
                 "shadow_channel": 0,
-                "data_keys": ["bTemp", "bHumi", "bVpd"],
+                "data_keys": ["outTemp", "outHumi", "outVpd"],
             },
         ],
     },
@@ -109,7 +109,7 @@ _MODEL_METADATA_BY_TOKEN: dict[str, dict[str, object]] = {
                 "group_name": "Probe",
                 "group_type": "CLIMATE",
                 "shadow_channel": 0,
-                "data_keys": ["pTemp", "pHumi", "pVpd", "pCo2", "pLgt"],
+                "data_keys": ["pTemp", "pHumi", "pVpd"],
             },
             {
                 "group_name": "Built-in",
@@ -174,7 +174,7 @@ _MODEL_METADATA_BY_TOKEN: dict[str, dict[str, object]] = {
                 "group_name": "Probe",
                 "group_type": "CLIMATE",
                 "shadow_channel": 0,
-                "data_keys": ["pTemp", "pHumi", "pVpd"],
+                "data_keys": ["pTemp", "pHumi", "pVpd", "pCo2"],
             }
         ],
     },
@@ -210,49 +210,12 @@ _MODEL_METADATA_BY_TOKEN: dict[str, dict[str, object]] = {
             }
         ],
     },
-    "VSCGCC4": {
-        "default_name": "GrowCam C4",
-        "device_type": "camera",
-        "comm_mode_list": [],
-        "channel_param_key": {},
-        "data_upload_groups": [],
-    },
-    "VSTHB1": {
-        "default_name": "AeroLab THB1",
-        "device_type": "aerolab",
-        "comm_mode_list": [],
-        "channel_param_key": {
-            "0": {"temp": "bTemp", "humi": "bHumi"},
-            "1": {"temp": "pTemp", "humi": "pHumi"},
-        },
-        "data_upload_groups": [
-            {
-                "group_name": "Inside",
-                "group_type": "CLIMATE",
-                "shadow_channel": 0,
-                "data_keys": ["pTemp", "pHumi", "pVpd"],
-            },
-            {
-                "group_name": "Outside",
-                "group_type": "CLIMATE",
-                "shadow_channel": 0,
-                "data_keys": ["bTemp", "bHumi", "bVpd"],
-            },
-        ],
-    },
-    "VSSBS40": {
-        "default_name": "VSeed Smart Seedling Box",
-        "device_type": "vseed",
-        "comm_mode_list": [],
-        "channel_param_key": {},
-        "data_upload_groups": [],
-    },
 }
 
 
 def support_capture_model_metadata(client_id: str) -> dict[str, Any]:
     """Return a diagnostics-safe metadata summary for the device model token."""
-    model_token = client_model_token(client_id)
+    model_token = model_from_client_id(client_id).upper()
     metadata = _MODEL_METADATA_BY_TOKEN.get(model_token)
     result: dict[str, Any] = {
         "model_code": model_token,

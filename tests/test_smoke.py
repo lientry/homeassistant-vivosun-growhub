@@ -34,7 +34,7 @@ async def test_smoke_full_bootstrap_chain_and_control_roundtrip(
     device_id = coordinator.device.device_id
     await coordinator.async_publish_shadow_update({"state": {"desired": {"light": {"manu": {"lv": 66}}}}})
     await mqtt.emit(
-        f"$aws/things/{coordinator.device.client_id}/shadow/update/accepted",
+        f"$aws/things/{coordinator.device.mqtt_route.thing}/shadow/update/accepted",
         b'{"state":{"reported":{"light":{"mode":0,"lv":66,"manu":{"lv":66,"spec":20}}}}}',
     )
 

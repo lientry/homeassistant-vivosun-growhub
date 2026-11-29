@@ -6,9 +6,6 @@ from typing import TYPE_CHECKING, Literal
 
 from homeassistant.exceptions import ServiceValidationError
 
-from .devices import DEVICE_TYPE_CONTROLLER
-from .models import client_model_token
-
 if TYPE_CHECKING:
     from .coordinator import VivosunCoordinator
     from .models import DeviceInfo
@@ -25,9 +22,9 @@ E25_TERMINALS: dict[int, frozenset[Control]] = {
 
 def selected_controls(device: DeviceInfo, selection: int | None) -> frozenset[Control]:
     """Keep other controller models' existing controls; E25 needs reported proof."""
-    if device.device_type != DEVICE_TYPE_CONTROLLER:
+    if device.mqtt_route is None or device.device_type != "controller":
         return frozenset()
-    if client_model_token(device.client_id) == "VSCTL002":
+    if device.model_token == "VSCTL002":
         return E25_TERMINALS.get(selection, frozenset()) if type(selection) is int else frozenset()
     return frozenset({"light", "cFan", "dFan"})
 
@@ -35,11 +32,19 @@ def selected_controls(device: DeviceInfo, selection: int | None) -> frozenset[Co
 def control_is_selected(coordinator: VivosunCoordinator, device_id: str, control: Control) -> bool:
     """Retain other controllers' behavior while gating exact E25 terminals."""
     device = coordinator.get_device(device_id)
-    if device is None or device.device_type != DEVICE_TYPE_CONTROLLER:
+    if device is None or device.mqtt_route is None or device.device_type != "controller":
         return False
-    if client_model_token(device.client_id) != "VSCTL002":
+    if device.model_token != "VSCTL002":
         return True
     return control in coordinator.selected_controls(device_id)
+
+
+def supports_local_program_mode(coordinator: VivosunCoordinator, device_id: str, control: Control) -> bool:
+    """Allow only independently proven E42A light/circulation mode writes."""
+    device = coordinator.get_device(device_id)
+    return bool(control in ("light", "cFan") and device
+                and device.model_token == "VSCTLE42A"
+                and control_is_selected(coordinator, device_id, control))
 
 
 def require_selected_control(coordinator: VivosunCoordinator, device_id: str, control: Control) -> None:

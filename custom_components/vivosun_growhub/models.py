@@ -2,26 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from .devices import (
-    DEVICES_BY_GROUP_ID,
-    DEVICE_TYPE_CONTROLLER,
-    DEVICE_TYPE_HUMIDIFIER,
-    DEVICE_TYPE_DEHUMIDIFIER,
-    DEVICE_TYPE_AIR_CONDITIONER,
-    DEVICE_TYPE_HEATER,
-    DEVICE_TYPE_CAMERA,
-    DEVICE_TYPE_VSEED,
-    DEVICE_TYPE_CURING_BOX,
-    DEVICE_TYPE_VSPLUGA10,
-    DEVICE_TYPE_VSPLUGA22,
-    MODEL_A10,
-    MODEL_A22,
-    MODEL_C08,
-    MODEL_S40,
-)
+from .devices import MODEL_THB1
+
 if TYPE_CHECKING:
     from .coordinator import VivosunCoordinator
 
@@ -36,12 +22,9 @@ class RuntimeData:
 
 
 @dataclass(slots=True, frozen=True)
-class DeviceIdentifiers:
-    """Baseline identifiers for GrowHub devices."""
-
-    device_id: str
-    client_id: str
-    topic_prefix: str
+class MqttRoute:
+    thing: str
+    channel_prefix: str
 
 
 @dataclass(slots=True, frozen=True)
@@ -59,8 +42,8 @@ class DeviceInfo:
     """Device entry parsed from getTotalList endpoint."""
 
     device_id: str
-    client_id: str
-    topic_prefix: str
+    model: str
+    mqtt_route: MqttRoute | None
     name: str
     online: bool
     scene_id: int
@@ -68,45 +51,41 @@ class DeviceInfo:
     camera_username: str | None = None
     camera_password: str | None = None
     supports_point_log: bool = True
-    device_group_id: int = 0
-    parent_device_id: str = ""
-    hw_id: str = ""
-    supports_mqtt: bool = True
+    device_group_id: int | None = None
 
-def synthetic_client_id(
-    model: str,
-    parent_id: str,
-    device_id: str,
-    ) -> str:
-    return f"vivosun-{model}-{parent_id}-{device_id}"
+    @property
+    def model_token(self) -> str:
+        return self.model.upper()
 
-def infer_device_type(name: str, client_id: str = "", device_group_id: int | None = None) -> str:
+
+def infer_device_type(name: str, model: str = "", *, client_id: str = "") -> str:
     """Infer device type from stable model tokens and friendly-name hints."""
-    if device_group_id in DEVICES_BY_GROUP_ID:
-        return DEVICES_BY_GROUP_ID[device_group_id]
-    combined = f"{name} {client_id}".lower()
-    model_token = client_model_token(client_id)
-    if model_token == MODEL_A10:
-        return DEVICE_TYPE_VSPLUGA10
-    if model_token == MODEL_A22:
-        return DEVICE_TYPE_VSPLUGA22
-    if model_token == MODEL_S40:
-        return DEVICE_TYPE_VSEED
-    if model_token == MODEL_C08:
-        return DEVICE_TYPE_AIR_CONDITIONER
-    if model_token.startswith("VSCTL") or "growhub" in combined or DEVICE_TYPE_CONTROLLER in combined:
-        return DEVICE_TYPE_CONTROLLER
-    if model_token.startswith("VSDRY") or "aerodrain" in combined or DEVICE_TYPE_DEHUMIDIFIER in combined:
-        return DEVICE_TYPE_DEHUMIDIFIER
-    if model_token.startswith(("VSHMD", "VSHUM")) or "aerostream" in combined or DEVICE_TYPE_HUMIDIFIER in combined:
-        return DEVICE_TYPE_HUMIDIFIER
-    if model_token.startswith("VSHT") or "aeroflux" in combined or DEVICE_TYPE_HEATER in combined:
-        return DEVICE_TYPE_HEATER
-    if "growcam" in combined or DEVICE_TYPE_CAMERA in combined:
-        return DEVICE_TYPE_CAMERA
+    combined = f"{name} {model} {client_id}".lower()
+    model_token = model.upper()
+    if model_token == "VSPLUGA10":
+        return "a10"
+    if model_token == "VSPLUGA22":
+        return "a22"
+    if model_token == "VSSBS40":
+        return "vseed"
+    if model_token == "VSACA08":
+        return "air_conditioner"
+    if model_token == MODEL_THB1:
+        return "aerolab"
+    if model_token.startswith("VSCTL") or "growhub" in combined or "controller" in combined:
+        return "controller"
+    if model_token.startswith("VSDRY") or "aerodrain" in combined or "dehumidifier" in combined:
+        return "dehumidifier"
+    if model_token.startswith(("VSHMD", "VSHUM")) or "aerostream" in combined or "humidifier" in combined:
+        return "humidifier"
+    if model_token.startswith("VSHT") or "aeroflux" in combined or "heater" in combined:
+        return "heater"
+    if "growcam" in combined or "camera" in combined:
+        return "camera"
     if model_token.startswith("VSCB") or "vcure" in combined:
-        return DEVICE_TYPE_CURING_BOX
+        return "curing_box"
     return "unknown"
+
 
 @dataclass(slots=True, frozen=True)
 class CaptureDevice:
@@ -120,17 +99,11 @@ class CaptureDevice:
     missing_fields: tuple[str, ...] = ()
 
 
-def client_model_token(client_id: str) -> str:
+def model_from_client_id(client_id: str) -> str:
     parts = client_id.split("-")
-    if len(parts) >= 2:
-        return parts[1].upper()
-    return client_id.upper()
+    candidate = parts[1] if len(parts) >= 2 else client_id
+    return candidate if re.fullmatch(r"VS[A-Z]+[0-9][A-Z0-9]*", candidate, re.IGNORECASE) else ""
 
-def parent_device_id_token(client_id: str) -> str:
-    parts = client_id.split("-")
-    if len(parts) >= 3:
-        return parts[2].upper()
-    return ""
 
 @dataclass(slots=True, frozen=True)
 class PlanStageInfo:

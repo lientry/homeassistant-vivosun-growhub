@@ -1,177 +1,124 @@
-"""Constants for the Vivosun GrowHub integration."""
-
 from __future__ import annotations
 
-SENSOR_KEY_INSIDE_TEMP = "inTemp"
-SENSOR_KEY_INSIDE_HUMI = "inHumi"
-SENSOR_KEY_INSIDE_VPD = "inVpd"
-SENSOR_KEY_OUTSIDE_TEMP = "outTemp"
-SENSOR_KEY_OUTSIDE_HUMI = "outHumi"
-SENSOR_KEY_OUTSIDE_VPD = "outVpd"
-SENSOR_KEY_BUILDIN_TEMP = "bTemp"
-SENSOR_KEY_BUILDIN_HUMI = "bHumi"
-SENSOR_KEY_BUILDIN_VPD = "bVpd"
-SENSOR_KEY_PROBE_TEMP = "pTemp"
-SENSOR_KEY_PROBE_HUMI = "pHumi"
-SENSOR_KEY_PROBE_VPD = "pVpd"
-SENSOR_KEY_PROBE_CO2 = "pCo2"
-SENSOR_KEY_PROBE_LIGHT = "pLgt"
-SENSOR_KEY_PROBE_TYPE = 'prbTyp'
-SENSOR_KEY_SENSOR_TYPE = 'senTyp'
-SENSOR_KEY_CORE_TEMP = "coreTemp"
-SENSOR_KEY_RSSI = "rssi"
-SENSOR_KEY_BAT = "bat"
-SENSOR_KEY_BRSSI = "brssi"
-SENSOR_KEY_SGSA = "sgsaDev"
-SENSOR_KEY_SGSB = "sgsbDev"
-SENSOR_KEY_SGSC = "sgscDev"
-SENSOR_KEY_SGSD = "sgsdDev"
-SENSOR_KEY_SGSE = "sgseDev"
-SENSOR_KEY_SGSL = "sgslDev"
-SENSOR_KEY_WATER_LEVEL = "waterLv"
-SENSOR_KEY_WATER_TEMP = "waterT"
-SENSOR_KEY_ROOT_TEMP = "rTemp"
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
 
-VSCTL002 = 2
-VSCTLE42A = 4
-VSTHB1 = 6
-VSCGCC4 = 8
-VSHUMH05 = 12
-VSACA08 = 14
-VSCTLE42AP = 16
-VSSBS40 = 21
+from .const import (
+    SENSOR_KEY_BOX_HUMI,
+    SENSOR_KEY_BOX_TEMP,
+    SENSOR_KEY_BOX_VPD,
+    SENSOR_KEY_CORE_TEMP,
+    SENSOR_KEY_INSIDE_HUMI,
+    SENSOR_KEY_INSIDE_TEMP,
+    SENSOR_KEY_INSIDE_VPD,
+    SENSOR_KEY_OUTSIDE_HUMI,
+    SENSOR_KEY_OUTSIDE_TEMP,
+    SENSOR_KEY_OUTSIDE_VPD,
+    SENSOR_KEY_PROBE_HUMI,
+    SENSOR_KEY_PROBE_TEMP,
+    SENSOR_KEY_PROBE_VPD,
+    SENSOR_KEY_RSSI,
+    SENSOR_KEY_WATER_LEVEL,
+    SENSOR_UNAVAILABLE_SENTINEL,
+)
 
-DEVICE_TYPE_CONTROLLER = "controller"
-DEVICE_TYPE_DEHUMIDIFIER = "dehumidifier"
-DEVICE_TYPE_HUMIDIFIER = "humidifier"
-DEVICE_TYPE_HEATER = "heater"
-DEVICE_TYPE_CAMERA = "camera"
-DEVICE_TYPE_CURING_BOX = "curing_box"
-DEVICE_TYPE_AIR_CONDITIONER = "air_conditioner"
-DEVICE_TYPE_AEROLAB = "aerolab"
-DEVICE_TYPE_VSEED = "vseed"
-DEVICE_TYPE_VSPLUGA10 = "a10"
-DEVICE_TYPE_VSPLUGA22 = "a22"
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
-DEVICES_BY_GROUP_ID = {
-    VSCTL002: DEVICE_TYPE_CONTROLLER, 
-    VSCTLE42A: DEVICE_TYPE_CONTROLLER, 
-    VSTHB1: DEVICE_TYPE_AEROLAB, 
-    VSCGCC4: DEVICE_TYPE_CAMERA,
-    VSHUMH05: DEVICE_TYPE_HUMIDIFIER,
-    VSACA08: DEVICE_TYPE_AIR_CONDITIONER,
-    VSCTLE42AP: DEVICE_TYPE_CONTROLLER,
-    VSSBS40: DEVICE_TYPE_VSEED,
-}
-
-E42A_PORTS = ("ctrlTyp",)
-E42AP_PORTS = ("sgsaDev", "sgsbDev", "sgscDev", "sgsdDev", "sgseDev", "sgslDev",)
-E25_PORTS = ("ctrlTyp",)
-
-MODEL_A10 = "VSPLUGA10"
 MODEL_A22 = "VSPLUGA22"
+MODEL_E25 = "VSCTL002"
+MODEL_E42 = "VSCTL001"
 MODEL_E42A = "VSCTLE42A"
 MODEL_E42AP = "VSCTLE42AP"
-MODEL_E25 = "VSCTL002"
-MODEL_C08 = "VSACA08"
-MODEL_S40 = "VSSBS40"
+MODEL_THB1 = "VSTHB1"
+S04_LIGHT_MAX = 4096
+S04_REPORTED_KEYS = frozenset({"pCo2", "pLgt"})
+THB1_GROUP = 6
+THB1_DIAGNOSTICS = frozenset({"bat", "brssi"})
 
-DEVICE_PORTS_BY_MODEL = {MODEL_E42A: E42A_PORTS, MODEL_E42AP: E42AP_PORTS, MODEL_E25: E25_PORTS,}
+_PROBE = frozenset({SENSOR_KEY_PROBE_TEMP, SENSOR_KEY_PROBE_HUMI, SENSOR_KEY_PROBE_VPD})
+_BUILTIN = frozenset({SENSOR_KEY_BOX_TEMP, SENSOR_KEY_BOX_HUMI, SENSOR_KEY_BOX_VPD})
+_INSIDE = frozenset({SENSOR_KEY_INSIDE_TEMP, SENSOR_KEY_INSIDE_HUMI, SENSOR_KEY_INSIDE_VPD})
+_OUTSIDE = frozenset({SENSOR_KEY_OUTSIDE_TEMP, SENSOR_KEY_OUTSIDE_HUMI, SENSOR_KEY_OUTSIDE_VPD})
+_DIAGNOSTICS = frozenset({SENSOR_KEY_CORE_TEMP, SENSOR_KEY_RSSI})
 
-LEGACY_CLIMATE_SENSOR_KEYS = (
-    SENSOR_KEY_INSIDE_TEMP,
-    SENSOR_KEY_INSIDE_HUMI,
-    SENSOR_KEY_INSIDE_VPD,
-    SENSOR_KEY_OUTSIDE_TEMP,
-    SENSOR_KEY_OUTSIDE_HUMI,
-    SENSOR_KEY_OUTSIDE_VPD,
-)
-BUILDIN_CLIMATE_SENSOR_KEYS = (
-    SENSOR_KEY_BUILDIN_TEMP,
-    SENSOR_KEY_BUILDIN_HUMI,
-    SENSOR_KEY_BUILDIN_VPD,
-)
-PROBE_CLIMATE_SENSOR_KEYS = (
-    SENSOR_KEY_PROBE_TEMP,
-    SENSOR_KEY_PROBE_HUMI,
-    SENSOR_KEY_PROBE_VPD,
-)
-CLIMATE_SENSOR_KEYS_S04 = (
-    SENSOR_KEY_PROBE_CO2,
-    SENSOR_KEY_PROBE_LIGHT,
-)
-DIAGNOSTIC_SENSOR_KEYS = (
-    SENSOR_KEY_CORE_TEMP,
-    SENSOR_KEY_RSSI,
-)
-DIAGNOSTIC_SENSOR_KEYS_THB1 = (
-    SENSOR_KEY_BAT,
-    SENSOR_KEY_BRSSI,
-)
-SGS_SENSOR_KEYS = (
-    SENSOR_KEY_SGSA,
-    SENSOR_KEY_SGSB,
-    SENSOR_KEY_SGSC,
-    SENSOR_KEY_SGSD,
-    SENSOR_KEY_SGSE,
-    SENSOR_KEY_SGSL,
-)
-LEGACY_SENSOR_KEYS_BY_DEVICE_TYPE: dict[str, frozenset[str]] = {
-    DEVICE_TYPE_CONTROLLER: frozenset({
-        *DIAGNOSTIC_SENSOR_KEYS,
-        *LEGACY_CLIMATE_SENSOR_KEYS,
-    }),
-}
-SENSOR_KEYS_BY_DEVICE_GROUP_ID: dict[int, frozenset[str]] = {
-    VSCTL002: frozenset({
-        *LEGACY_CLIMATE_SENSOR_KEYS,
-        *DIAGNOSTIC_SENSOR_KEYS,
-    }),
-    VSCTLE42A: frozenset({
-        *BUILDIN_CLIMATE_SENSOR_KEYS,
-        *PROBE_CLIMATE_SENSOR_KEYS,
-        *DIAGNOSTIC_SENSOR_KEYS,
-    }),
-    VSCTLE42AP: frozenset({
-        *BUILDIN_CLIMATE_SENSOR_KEYS,
-        *PROBE_CLIMATE_SENSOR_KEYS,
-        *CLIMATE_SENSOR_KEYS_S04,
-        *DIAGNOSTIC_SENSOR_KEYS,
-        *E42AP_PORTS,
-        SENSOR_KEY_PROBE_TYPE,
-        SENSOR_KEY_SENSOR_TYPE,        
-    }),
-    VSTHB1 : frozenset({
-        *BUILDIN_CLIMATE_SENSOR_KEYS,
-        *PROBE_CLIMATE_SENSOR_KEYS,
-        *DIAGNOSTIC_SENSOR_KEYS_THB1,
-    }),
-    VSHUMH05: frozenset({
-        *PROBE_CLIMATE_SENSOR_KEYS,
-        *DIAGNOSTIC_SENSOR_KEYS,
-        SENSOR_KEY_WATER_LEVEL,
-    }),
-    VSACA08: frozenset({
-        *PROBE_CLIMATE_SENSOR_KEYS,
-        *DIAGNOSTIC_SENSOR_KEYS,
-    }),
+_SENSORS_BY_TYPE: dict[str, frozenset[str]] = {
+    "controller": _INSIDE | _OUTSIDE | _DIAGNOSTICS,
+    "dehumidifier": _PROBE,
+    "humidifier": _PROBE | {SENSOR_KEY_WATER_LEVEL, SENSOR_KEY_CORE_TEMP},
+    "heater": _PROBE,
+    "air_conditioner": _PROBE,
+    "curing_box": _PROBE | _OUTSIDE | _DIAGNOSTICS,
 }
 
-POINTLOG_KEY_MAPPING_BY_DEVICE_GROUP_ID: dict[int, dict[str, str]] = {
-    VSTHB1: {
-        SENSOR_KEY_BRSSI: SENSOR_KEY_RSSI,
-    },
-    VSCTLE42A: {
-        SENSOR_KEY_BUILDIN_TEMP: SENSOR_KEY_OUTSIDE_TEMP,
-        SENSOR_KEY_BUILDIN_HUMI: SENSOR_KEY_OUTSIDE_HUMI,
-        SENSOR_KEY_BUILDIN_VPD: SENSOR_KEY_OUTSIDE_VPD,
-        SENSOR_KEY_PROBE_TEMP: SENSOR_KEY_INSIDE_TEMP,
-        SENSOR_KEY_PROBE_HUMI: SENSOR_KEY_INSIDE_HUMI,
-        SENSOR_KEY_PROBE_VPD: SENSOR_KEY_INSIDE_VPD,
-    },
+_SENSORS_BY_MODEL = {
+    MODEL_A22: _PROBE,
+    MODEL_E25: _DIAGNOSTICS,
+    MODEL_THB1: _PROBE | _BUILTIN | THB1_DIAGNOSTICS,
 }
 
-NO_SCENE_DEVICE_TYPES = frozenset({DEVICE_TYPE_CURING_BOX, DEVICE_TYPE_VSEED})
-# Port-only A10 has no built-in climate sensor, even when a scene is assigned.
-NO_POINT_LOG_DEVICE_TYPES = frozenset({DEVICE_TYPE_VSPLUGA10})
-NO_MQTT_DEVICE_TYPES = frozenset({DEVICE_TYPE_AEROLAB})
+
+@dataclass(frozen=True)
+class ClimateSource:
+    role: Literal["probe", "built_in"]
+    registry_prefix: str
+    rest_prefixes: tuple[str, ...]
+    mqtt_prefixes: tuple[str, ...]
+
+    @property
+    def label(self) -> str:
+        return "Probe" if self.role == "probe" else "Built-in"
+
+    def reading_key(self, quantity: str) -> str:
+        return f"{self.role}_{quantity}"
+
+
+_CLIMATE_QUANTITIES = {"Temp": "temperature", "Humi": "humidity", "Vpd": "vpd"}
+_E42_CLIMATE = (
+    ClimateSource("probe", "in", ("in", "p"), ("in", "p")),
+    ClimateSource("built_in", "out", ("out", "b"), ("out", "b")),
+)
+_CLIMATE_SOURCES: dict[str, tuple[ClimateSource, ...]] = {
+    MODEL_E42: _E42_CLIMATE,
+    MODEL_E42A: _E42_CLIMATE,
+    MODEL_E42AP: (
+        ClimateSource("probe", "in", ("p", "in"), ("p", "in")),
+        ClimateSource("built_in", "out", ("b", "out"), ("b", "out")),
+    ),
+    MODEL_THB1: (
+        ClimateSource("probe", "p", ("p",), ("p",)),
+        ClimateSource("built_in", "b", ("b",), ("b",)),
+    ),
+}
+
+
+def climate_source(model: str, key: str) -> ClimateSource | None:
+    return next(
+        (source for source in _CLIMATE_SOURCES.get(model, ())
+         if key in (f"{source.registry_prefix}{suffix}" for suffix in _CLIMATE_QUANTITIES)),
+        None,
+    )
+
+
+def normalize_climate(
+    model: str, values: Mapping[str, int | None], *, transport: Literal["rest", "mqtt"],
+) -> dict[str, int | None]:
+    result = dict(values)
+    for source in _CLIMATE_SOURCES.get(model, ()):
+        prefixes = source.rest_prefixes if transport == "rest" else source.mqtt_prefixes
+        for suffix, quantity in _CLIMATE_QUANTITIES.items():
+            keys = tuple(f"{prefix}{suffix}" for prefix in prefixes)
+            if not any(key in values for key in keys):
+                continue
+            result[source.reading_key(quantity)] = next(
+                (value for key in keys if type(value := values.get(key)) is int
+                 and value != SENSOR_UNAVAILABLE_SENTINEL),
+                None,
+            )
+            for key in keys:
+                result.pop(key, None)
+    return result
+
+
+def sensor_keys(device_type: str, model_token: str) -> frozenset[str]:
+    return _SENSORS_BY_MODEL.get(model_token, _SENSORS_BY_TYPE.get(device_type, frozenset()))

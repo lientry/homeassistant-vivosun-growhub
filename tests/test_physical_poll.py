@@ -11,16 +11,22 @@ import pytest
 
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.exceptions import VivosunResponseError
-from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo
+from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo, MqttRoute
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
 CONTROLLER = DeviceInfo(
-    "controller-1", "synthetic-VSCTLE42A-1", "controller/topic", "Controller", True, 10, "controller",
+    "controller-1",
+    "VSCTLE42A",
+    MqttRoute("synthetic-VSCTLE42A-1", "controller/topic"),
+    "Controller",
+    True,
+    10,
+    "controller",
 )
-SEED = DeviceInfo("seed-1", "synthetic-VSSBS40-1", "seed/topic", "Seed", True, 0, "vseed")
+SEED = DeviceInfo("seed-1", 'VSSBS40', MqttRoute("synthetic-VSSBS40-1", "seed/topic"), "Seed", True, 0, "vseed")
 
 
 def coordinator_for(hass: HomeAssistant, device: DeviceInfo) -> VivosunCoordinator:
@@ -55,7 +61,7 @@ async def test_late_physical_poll_does_not_overwrite_newer_values(
     resume.set()
     await first
     assert coordinator._sensor_states[device.device_id] == (
-        {key: 1948} if device.device_type != "vseed" else {
+        {"probe_temperature": 1948} if device.device_type != "vseed" else {
             "rTemp": 1948, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None,
         }
     )
@@ -87,8 +93,8 @@ async def test_retired_physical_route_cannot_publish_old_poll(
     else:
         replacement = {
             "moved": replace(device, scene_id=device.scene_id + 1),
-            "rerouted": replace(device, topic_prefix="other/topic"),
-            "client": replace(device, client_id="other-client"),
+            "rerouted": replace(device, mqtt_route=replace(device.mqtt_route, channel_prefix="other/topic")),
+            "client": replace(device, mqtt_route=replace(device.mqtt_route, thing="other-client")),
         }[change]
         coordinator._devices = [replacement]
         coordinator._all_devices = [replacement]
@@ -129,5 +135,5 @@ async def test_older_failed_physical_poll_does_not_erase_newer_success(
             await first
     else:
         await first
-    assert coordinator._sensor_states[CONTROLLER.device_id] == {"inTemp": 1948}
+    assert coordinator._sensor_states[CONTROLLER.device_id] == {"probe_temperature": 1948}
     await coordinator.async_shutdown()

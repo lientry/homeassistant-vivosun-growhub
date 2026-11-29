@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
+import pytest
+
 from custom_components.vivosun_growhub.entity_helpers import build_device_info, is_entity_available
-from custom_components.vivosun_growhub.models import DeviceInfo
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
 
 if TYPE_CHECKING:
     from homeassistant.helpers.device_registry import DeviceInfo as HADeviceInfo
@@ -15,8 +18,8 @@ class _CoordinatorStub:
     def __init__(self, *, client_id: str = "vivosun-VSX100-account-device-1") -> None:
         self.device = DeviceInfo(
             device_id="device-1",
-            client_id=client_id,
-            topic_prefix="prefix",
+            model=model_from_client_id(client_id),
+            mqtt_route=MqttRoute(client_id, "prefix"),
             name="GrowHub",
             online=True,
             scene_id=66078,
@@ -40,17 +43,25 @@ def test_build_device_info_uses_domain_identifier_and_model_token() -> None:
     assert info["model"] == "VSCTLE42A"
 
 
-def test_build_device_info_falls_back_to_full_client_id_model() -> None:
-    coordinator = _CoordinatorStub(client_id="singletoken")
+@pytest.mark.parametrize("client_id", ["singletoken", "vivosun-device-1"])
+def test_build_device_info_keeps_unknown_model_empty_and_identity_stable(client_id: str) -> None:
+    coordinator = _CoordinatorStub(client_id=client_id)
     info: HADeviceInfo = build_device_info(coordinator, "device-1")
 
-    assert info["model"] == "singletoken"
+    assert info["model"] == ""
+    assert info["identifiers"] == {("vivosun_growhub", "device-1")}
 
 
 def test_is_entity_available_false_when_mqtt_disconnected() -> None:
     coordinator = _CoordinatorStub()
     coordinator.is_mqtt_connected = False
 
+    assert is_entity_available(coordinator, "device-1") is False
+
+
+def test_is_entity_available_false_when_device_has_no_route_in_connected_account() -> None:
+    coordinator = _CoordinatorStub()
+    coordinator.device = replace(coordinator.device, mqtt_route=None)
     assert is_entity_available(coordinator, "device-1") is False
 
 
