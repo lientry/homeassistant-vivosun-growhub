@@ -2002,22 +2002,21 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     async def _refresh_point_log(self) -> None:
         """Refresh climate telemetry from the REST point-log endpoint for all devices."""
-        tokens = self._tokens
-        if tokens is None or not self._devices:
+        if self._tokens is None:
             return
 
-        end_time = int(datetime.now(tz=UTC).timestamp())
-        start_time = end_time - _POINT_LOG_WINDOW_SECONDS
         for device in self._devices:
             thb = device.model_token == MODEL_THB1
             if not device.supports_point_log or (thb and device not in self._all_devices):
                 continue
+            end_time = int(datetime.now(tz=UTC).timestamp())
+            start_time = end_time - _POINT_LOG_WINDOW_SECONDS
             generation = self._inventory_generation
             version = self._physical_sample_versions.get(device.device_id, 0) + 1
             self._physical_sample_versions[device.device_id] = version
             try:
-                point_log = await self._api.get_point_log(
-                    tokens, device, start_time=start_time, end_time=end_time
+                point_log = await self._authenticated_read(
+                    partial(self._api.get_point_log, device=device, start_time=start_time, end_time=end_time)
                 )
                 if not self._physical_poll_is_current(device, generation, version):
                     continue

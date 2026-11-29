@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -13,7 +14,7 @@ from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.devices import normalize_climate
 from custom_components.vivosun_growhub.entity_helpers import sensor_slice, shadow_slice
-from custom_components.vivosun_growhub.exceptions import VivosunResponseError
+from custom_components.vivosun_growhub.exceptions import VivosunAuthError, VivosunResponseError
 from custom_components.vivosun_growhub.gardens import GardenInventory
 from custom_components.vivosun_growhub.models import AuthTokens, RuntimeData
 from custom_components.vivosun_growhub.sensor import async_setup_entry
@@ -279,6 +280,76 @@ async def test_thb1_late_cached_poll_does_not_reverse_current_sample(hass: HomeA
     await poll({"time": now - 20, "pTemp": 1000})
     assert sensor_slice(coordinator, device.device_id)["probe_temperature"] == 1000
     await coordinator.async_shutdown()
+
+
+async def test_thb1_point_log_recovers_expired_rest_auth(hass: HomeAssistant) -> None:
+    coordinator = VivosunCoordinator(hass, cast("object", None), email="test", password="test")
+    device = coordinator._api._parse_device_entry({
+        "deviceId": "thb1", "name": "Tent Sensor", "deviceGroupId": 6, "scene": {"sceneId": 17},
+    }, category_key="GROW", index=0)
+    assert device is not None
+    coordinator._all_devices = coordinator._devices = [device]
+    coordinator._tokens = AuthTokens("expired", "b", "c", "d")
+    login = AsyncMock(return_value=replace(coordinator._tokens, access_token="fresh"))
+    coordinator._api.login = login
+    now = int(datetime.now(tz=UTC).timestamp())
+    request = AsyncMock(side_effect=[
+        VivosunAuthError("expired"), {"iotDataLogList": [{"time": now, "pTemp": 2412}]},
+    ])
+    coordinator._api._request_json = request
+    try:
+        await coordinator._refresh_point_log()
+        coordinator.data = coordinator._build_state_snapshot()
+        assert sensor_slice(coordinator, "thb1")["probe_temperature"] == 2412
+        login.assert_awaited_once()
+        assert request.await_count == 2
+        assert coordinator._mqtt_primary() is None
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_overlapping_point_log_refresh_does_not_reverse_thb1_sample(hass: HomeAssistant) -> None:
+    coordinator = VivosunCoordinator(hass, cast("object", None), email="test", password="test")
+    device = coordinator._api._parse_device_entry({
+        "deviceId": "thb1", "name": "Tent Sensor", "deviceGroupId": 6, "scene": {"sceneId": 17},
+    }, category_key="GROW", index=0)
+    assert device is not None
+    coordinator._all_devices = coordinator._devices = [replace(device, device_id="earlier"), device]
+    coordinator._tokens = AuthTokens("a", "b", "c", "d")
+    started, resume = asyncio.Event(), asyncio.Event()
+    old_end = 1_800_000_000
+    new_stamp = old_end + 19
+    attempts = 0
+
+    async def request(*_args: object, json_body: dict[str, object], **_kwargs: object) -> dict[str, object]:
+        nonlocal attempts
+        if json_body["deviceId"] == "earlier":
+            if not started.is_set():
+                started.set()
+                await resume.wait()
+            return {"iotDataLogList": []}
+        attempts += 1
+        row = {"time": new_stamp, "pTemp": 2412} if attempts == 1 else {"time": old_end - 10, "pTemp": 1000}
+        return {"iotDataLogList": [row]}
+
+    coordinator._api._request_json = AsyncMock(side_effect=request)
+    with patch("custom_components.vivosun_growhub.coordinator.datetime", wraps=datetime) as clock:
+        clock.now.return_value = datetime.fromtimestamp(old_end, tz=UTC)
+        earlier = asyncio.create_task(coordinator._refresh_point_log())
+        try:
+            await started.wait()
+            clock.now.return_value = datetime.fromtimestamp(old_end + 20, tz=UTC)
+            await coordinator._refresh_point_log()
+            resume.set()
+            await earlier
+            coordinator.data = coordinator._build_state_snapshot()
+            readings = sensor_slice(coordinator, "thb1")
+            assert readings["sample_time"] == new_stamp
+            assert readings["probe_temperature"] == 2412
+        finally:
+            resume.set()
+            await earlier
+            await coordinator.async_shutdown()
 
 
 async def test_e42a_plus_reported_ports_and_s04_are_model_scoped_and_fresh(hass: HomeAssistant) -> None:

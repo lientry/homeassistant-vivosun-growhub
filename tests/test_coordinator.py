@@ -132,12 +132,12 @@ class _ApiStub:
     async def get_point_log(
         self,
         _tokens: AuthTokens,
-        _device: DeviceInfo,
+        device: DeviceInfo,
         *,
         start_time: int,
         end_time: int,
     ) -> dict[str, int | None]:
-        _ = (start_time, end_time)
+        _ = (device, start_time, end_time)
         self.calls.append("get_point_log")
         return dict(self.point_log)
 
