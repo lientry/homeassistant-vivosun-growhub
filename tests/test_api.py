@@ -982,6 +982,7 @@ async def test_stage_info_capture_connection_error_preserves_return() -> None:
 
 @pytest.mark.parametrize(("client_id", "model"), [
     ("vivosun--synthetic-account-987-device-654", ""),
+    ("vivosun-device-1", ""),
     ("vivosun-VSCTLE42A-synthetic-account-987-device-654", "VSCTLE42A"),
     ("syntheticaccount987device654", ""),
     ("VSCTLE42A", "VSCTLE42A"),
@@ -1008,6 +1009,7 @@ async def test_inventory_model_evidence_stays_separate_from_route(
     devices = await api.get_devices(_valid_tokens())
     assert len(devices) == 1
     device = devices[0]
+    assert device.device_id == "synthetic-device"
     assert device.model == model
     assert device.mqtt_route == MqttRoute(client_id, "synthetic/topic")
     skipped = api.skipped_devices[0]
@@ -1034,9 +1036,9 @@ async def test_inventory_model_evidence_stays_separate_from_route(
 
 
 @pytest.mark.parametrize(("client_id", "model", "kind", "scene"), [
-    ("camera-thing", "thing", "camera", {"sceneId": 12}),
-    ("camera-thing", "thing", "camera", None),
-    ("vivosun-OTHER-controller-123", "OTHER", "controller", {"sceneId": 12}),
+    ("camera-thing", "", "camera", {"sceneId": 12}),
+    ("camera-thing", "", "camera", None),
+    ("vivosun-OTHER-controller-123", "", "controller", {"sceneId": 12}),
     ("vivosun-VSCTLE42A-account-device", "VSCTLE42A", "controller", {"sceneId": 12}),
     ("vivosun-VSPLUGA22-controller-123", "VSPLUGA22", "a22", {"sceneId": 12}),
 ])

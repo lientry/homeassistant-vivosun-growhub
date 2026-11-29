@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+import pytest
+
 from custom_components.vivosun_growhub.entity_helpers import build_device_info, is_entity_available
 from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
 
@@ -41,8 +43,9 @@ def test_build_device_info_uses_domain_identifier_and_model_token() -> None:
     assert info["model"] == "VSCTLE42A"
 
 
-def test_build_device_info_keeps_unknown_model_empty_and_identity_stable() -> None:
-    coordinator = _CoordinatorStub(client_id="singletoken")
+@pytest.mark.parametrize("client_id", ["singletoken", "vivosun-device-1"])
+def test_build_device_info_keeps_unknown_model_empty_and_identity_stable(client_id: str) -> None:
+    coordinator = _CoordinatorStub(client_id=client_id)
     info: HADeviceInfo = build_device_info(coordinator, "device-1")
 
     assert info["model"] == ""

@@ -2,7 +2,25 @@
 
 from __future__ import annotations
 
-from custom_components.vivosun_growhub.models import infer_device_type
+import pytest
+
+from custom_components.vivosun_growhub.models import infer_device_type, model_from_client_id
+
+
+@pytest.mark.parametrize("model", [
+    "VSPLUGA10", "VSPLUGA22", "VSCBC80", "VSCTL001", "VSCTL002",
+    "VSCTLE42A", "VSCTLE42AP", "VSCTLY18", "VSACA08", "VSHUMH05",
+    "VSHUMH09", "VSHUMH19", "VSSBS40", "VSDRYD12", "VSX100", "vsctl002",
+])
+def test_model_tokens_accepted_in_both_client_id_shapes(model: str) -> None:
+    assert model_from_client_id(model) == model
+    assert model_from_client_id(f"vivosun-{model}-1") == model
+
+
+@pytest.mark.parametrize("fragment", ["", "device", "OTHER", "VSCTL", "VS123", "VSCTL_002"])
+def test_unproven_model_tokens_rejected_in_both_client_id_shapes(fragment: str) -> None:
+    assert model_from_client_id(fragment) == ""
+    assert model_from_client_id(f"vivosun-{fragment}-1") == ""
 
 
 def test_infer_device_type_prefers_dehumidifier_over_humidifier_substring() -> None:

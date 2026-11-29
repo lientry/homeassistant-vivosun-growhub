@@ -96,9 +96,8 @@ class CaptureDevice:
 
 def model_from_client_id(client_id: str) -> str:
     parts = client_id.split("-")
-    if len(parts) >= 2:
-        return parts[1]
-    return client_id if re.fullmatch(r"VS[A-Z]+[0-9][A-Z0-9]*", client_id, re.IGNORECASE) else ""
+    candidate = parts[1] if len(parts) >= 2 else client_id
+    return candidate if re.fullmatch(r"VS[A-Z]+[0-9][A-Z0-9]*", candidate, re.IGNORECASE) else ""
 
 
 @dataclass(slots=True, frozen=True)

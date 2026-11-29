@@ -22,7 +22,7 @@ E25_TERMINALS: dict[int, frozenset[Control]] = {
 
 def selected_controls(device: DeviceInfo, selection: int | None) -> frozenset[Control]:
     """Keep other controller models' existing controls; E25 needs reported proof."""
-    if device.device_type != "controller":
+    if device.mqtt_route is None or device.device_type != "controller":
         return frozenset()
     if device.model_token == "VSCTL002":
         return E25_TERMINALS.get(selection, frozenset()) if type(selection) is int else frozenset()
@@ -32,7 +32,7 @@ def selected_controls(device: DeviceInfo, selection: int | None) -> frozenset[Co
 def control_is_selected(coordinator: VivosunCoordinator, device_id: str, control: Control) -> bool:
     """Retain other controllers' behavior while gating exact E25 terminals."""
     device = coordinator.get_device(device_id)
-    if device is None or device.device_type != "controller":
+    if device is None or device.mqtt_route is None or device.device_type != "controller":
         return False
     if device.model_token != "VSCTL002":
         return True
