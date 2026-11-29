@@ -2111,6 +2111,64 @@ async def test_manual_recovery_retries_despite_healthy_telemetry(
         await coordinator.async_shutdown()
 
 
+@pytest.mark.parametrize(("reacquire", "partial_read"), [(False, False), (False, True), (True, False)])
+async def test_recovery_keeps_previous_channels_after_a_sparse_report(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch, reacquire: bool, partial_read: bool,
+) -> None:
+    api = _GardenApiStub()
+    original = api.devices[1] = replace(api.devices[1], model="VSCTLE42A")
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    get = TOPIC_SHADOW_GET.format(thing="thing-1")
+    accepted = TOPIC_SHADOW_GET_ACCEPTED.format(thing="thing-1")
+    reported = {"mode": 0, "inPlan": 0}
+    try:
+        await _start_gardens(coordinator)
+        await _MqttStub.instances[-1].emit(accepted, json.dumps({
+            "version": 10, "state": {"reported": {"light": reported, "cFan": reported}},
+        }).encode())
+        assert coordinator.manual_restore_allowed("device-1", "light")
+        assert coordinator.manual_restore_allowed("device-1", "cFan")
+        if reacquire:
+            generation = coordinator._inventory_generation
+            await coordinator._accept_inventory(
+                api.gardens, [api.devices[0], replace(original, mqtt_route=None)], generation, capture_devices=[],
+            )
+            await coordinator._accept_inventory(api.gardens, api.devices, generation, capture_devices=[])
+        else:
+            await coordinator._connect_mqtt()
+        mqtt = _MqttStub.instances[-1]
+        await mqtt.emit("topic/1/channel/app", b'{"inTemp":2300}')
+
+        def requests() -> list[bytes]:
+            return [payload for name, payload, *_ in mqtt.published if name == get]
+
+        before = requests()
+        partial: dict[str, object] = {"version": 11, "state": {"reported": {"cFan": reported}}}
+        if partial_read:
+            partial["clientToken"] = json.loads(before[-1])["clientToken"]
+        await mqtt.emit(
+            accepted if partial_read else TOPIC_SHADOW_UPDATE_ACCEPTED.format(thing="thing-1"),
+            json.dumps(partial).encode(),
+        )
+        assert coordinator.manual_restore_allowed("device-1", "cFan")
+        assert not coordinator.manual_restore_allowed("device-1", "light")
+        coordinator._last_shadow_refresh_request_at["device-1"] -= timedelta(seconds=31)
+        await coordinator._async_refresh_stale_shadow_states()
+        assert len(requests()) == len(before) + 1
+
+        current = requests()
+        await mqtt.emit(accepted, json.dumps({
+            "version": 11, "clientToken": json.loads(current[-1])["clientToken"],
+            "state": {"reported": {"light": reported}},
+        }).encode())
+        assert coordinator.manual_restore_allowed("device-1", "light")
+        coordinator._last_shadow_refresh_request_at["device-1"] -= timedelta(seconds=31)
+        await coordinator._async_refresh_stale_shadow_states()
+        assert requests() == current
+    finally:
+        await coordinator.async_shutdown()
+
+
 @pytest.mark.parametrize("previous_version", [10, None])
 @pytest.mark.parametrize("model", ["VSCTL001", "VSCTLE42A"])
 async def test_current_shadow_read_reestablishes_unchanged_manual_facts(

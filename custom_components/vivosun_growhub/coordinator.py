@@ -341,6 +341,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._manual_choice_lock = asyncio.Lock()
         self._confirmed_manual_facts: dict[tuple[str, str], dict[str, int | None]] = {}
         self._manual_fact_provenance: dict[tuple[str, str, str], _ReportedFieldProvenance] = {}
+        self._manual_reported_channels: dict[str, set[str]] = {}
         self._manual_fact_recovery: dict[str, _ManualFactRecovery] = {}
         self._a22_reported: dict[tuple[str, str], dict[str, object]] = {}
         self._a22_provenance: dict[tuple[str, str, tuple[str, ...]], _ReportedFieldProvenance] = {}
@@ -612,6 +613,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._confirmed_spectrum.clear()
             self._spectrum_report_provenance.clear()
             self._manual_fact_provenance.clear()
+            self._manual_reported_channels.clear()
             self._manual_fact_recovery.clear()
             self._invalidate_a22()
             self._a22_reported.clear()
@@ -1222,6 +1224,15 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         """Return a genuine reported mode, excluding desired-only startup fallback."""
         return self._confirmed_manual_facts.get((device_id, channel), {}).get("mode")
 
+    def _accept_manual_fact(
+        self, key: tuple[str, str, str], value: int | None, provenance: _ReportedFieldProvenance,
+    ) -> None:
+        device_id, channel, field = key
+        self._confirmed_manual_facts.setdefault((device_id, channel), {})[field] = value
+        self._manual_fact_provenance[key] = provenance
+        if value is not None:
+            self._manual_reported_channels.setdefault(device_id, set()).add(channel)
+
     def _stage_manual_choice(
         self, device_id: str, channel: str, selection: ManualSelection, shadow_level: int, token: str,
     ) -> None:
@@ -1521,9 +1532,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 )
                 self._reported_fields[key] = accepted
                 if program_mode:
-                    self._manual_fact_provenance[key] = accepted
-                    self._confirmed_manual_facts.setdefault((device_id, channel), {})["mode"] = (
-                        value if type(value) is int and value != SENSOR_UNAVAILABLE_SENTINEL else None
+                    self._accept_manual_fact(
+                        key, value if type(value) is int and value != SENSOR_UNAVAILABLE_SENTINEL else None, accepted,
                     )
                 self._has_reported_fields.add(key)
                 if pending is not None and settles:
@@ -2931,11 +2941,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     value = raw_value
                 else:
                     value = None
-                facts[field] = value
-                self._manual_fact_provenance[provenance_key] = _ReportedFieldProvenance(
+                self._accept_manual_fact(provenance_key, value, _ReportedFieldProvenance(
                     version if version is not None else previous.version if previous else None,
                     timestamp if timestamp is not None else previous.timestamp if previous else None,
-                )
+                ))
         return eligible_modes
 
     def _merge_sensor_state(self, device_id: str, state: ChannelSensorState) -> None:
@@ -2980,18 +2989,19 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         boundary = self._shadow_route_boundaries.get(route.thing)
         if device.device_type != "controller" or (recovery is None and boundary is None):
             return False
-        facts = tuple(
-            self._confirmed_manual_facts.get((device.device_id, channel), {})
-            for channel in self.selected_controls(device.device_id)
-        )
+        channels = self.selected_controls(device.device_id)
         if device.model_token == "VSCTL002":
             if device.device_id not in self._e25_selection:
                 return True
         else:
-            facts = tuple(report for report in facts if any(value is not None for value in report.values()))
-            if not facts:
+            channels &= self._manual_reported_channels.get(device.device_id, set())
+            if not channels:
                 return True
-        return any(report.get("mode") is None or report.get("inPlan") is None for report in facts)
+        return any(
+            self._confirmed_manual_facts.get((device.device_id, channel), {}).get(field) is None
+            for channel in channels
+            for field in ("mode", "inPlan")
+        )
 
     def _shadow_connection_state(self, device_id: str) -> bool | None:
         device_shadow = self._shadow_states.get(device_id)
