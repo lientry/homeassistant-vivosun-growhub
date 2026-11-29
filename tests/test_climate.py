@@ -27,7 +27,10 @@ from custom_components.vivosun_growhub.models import DeviceInfo, RuntimeData
 from custom_components.vivosun_growhub.shadow import (
     build_heat_mode_payload,
     build_heat_on_payload,
+    build_heat_state_payload,
     build_heat_target_payload,
+    build_heat_ttemp_payload,
+    parse_shadow_document,
 )
 
 if TYPE_CHECKING:
@@ -405,3 +408,75 @@ async def test_native_service_rejects_out_of_range_before_publishing(
         coordinator.async_publish_shadow_update.assert_not_awaited()
     finally:
         await platform.async_reset()
+
+
+# Reported ``heat`` slice captured from a standalone AeroFlux (model token VSHTW72,
+# no GrowHub) via support capture: power is ``state`` and the target is ``tTemp``.
+_W72_REPORTED_HEAT: dict[str, object] = {
+    "mode": 0, "inPlan": 0, "state": 1, "pause": 0, "paStat": 0, "lvMax": 80, "tTemp": 1670,
+    "tStep": 30, "tVpd": 100, "vpdStep": 1, "vpdSwit": 0, "minTemp": 1600, "maxTemp": 2800, "timeStep": 60,
+}
+
+
+def _w72_coordinator(**heat_overrides: object) -> _StubCoordinator:
+    coordinator = _StubCoordinator()
+    parsed = parse_shadow_document({"state": {"reported": {"connected": True, "heat": dict(_W72_REPORTED_HEAT)}}})
+    heat = dict(parsed["heat"])
+    heat.update(heat_overrides)
+    coordinator.data = {
+        "shadows": {_DEV_ID: {"heat": heat, "connection": {"connected": True}}},
+        "sensors": {_DEV_ID: {"pTemp": 1648}},
+    }
+    return coordinator
+
+
+async def test_state_power_heater_maps_state_and_ttemp() -> None:
+    entity = _make_entity(_w72_coordinator())
+
+    assert entity.hvac_mode == HVACMode.HEAT
+    assert entity.hvac_action is None
+    assert entity.native_target_temperature == 16.7
+    assert entity.native_current_temperature == 16.48
+    assert entity.preset_mode == "manual"
+
+    off = _make_entity(_w72_coordinator(state=0))
+    assert off.hvac_mode == HVACMode.OFF
+    assert off.hvac_action == HVACAction.OFF
+
+
+async def test_state_power_heater_publishes_state_and_ttemp() -> None:
+    coordinator = _w72_coordinator()
+    entity = _make_entity(coordinator)
+
+    await entity.async_set_hvac_mode(HVACMode.HEAT)
+    coordinator.async_publish_shadow_update.assert_awaited_once_with(
+        build_heat_state_payload(True), device_id=_DEV_ID
+    )
+
+    coordinator.async_publish_shadow_update.reset_mock()
+    await entity.async_turn_off()
+    coordinator.async_publish_shadow_update.assert_awaited_once_with(
+        build_heat_state_payload(False), device_id=_DEV_ID
+    )
+
+    coordinator.async_publish_shadow_update.reset_mock()
+    await entity.async_set_temperature(temperature=14.44)
+    coordinator.async_publish_shadow_update.assert_awaited_once_with(
+        build_heat_ttemp_payload(1444), device_id=_DEV_ID
+    )
+
+
+async def test_heater_without_ttemp_keeps_on_and_target_temp_commands() -> None:
+    coordinator = _StubCoordinator()
+    coordinator.data = {"shadows": {_DEV_ID: {"heat": {"on": True, "state": 1, "target_temp": 2350}}}}
+    entity = _make_entity(coordinator)
+
+    await entity.async_set_hvac_mode(HVACMode.OFF)
+    coordinator.async_publish_shadow_update.assert_awaited_once_with(
+        build_heat_on_payload(False), device_id=_DEV_ID
+    )
+    coordinator.async_publish_shadow_update.reset_mock()
+    await entity.async_set_temperature(temperature=23.5)
+    coordinator.async_publish_shadow_update.assert_awaited_once_with(
+        build_heat_target_payload(2350), device_id=_DEV_ID
+    )

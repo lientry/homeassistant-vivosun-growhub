@@ -19,7 +19,9 @@ from .shadow import (
     build_aircd_target_temp_payload,
     build_heat_mode_payload,
     build_heat_on_payload,
+    build_heat_state_payload,
     build_heat_target_payload,
+    build_heat_ttemp_payload,
 )
 
 if TYPE_CHECKING:
@@ -96,6 +98,8 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
     def hvac_mode(self) -> HVACMode:
         """Return the current HVAC mode."""
         heat = self._heat_state()
+        if self._uses_state_power():
+            return HVACMode.HEAT if heat.get("state") == 1 else HVACMode.OFF
         on = heat.get("on")
         if isinstance(on, bool) and on:
             return HVACMode.HEAT
@@ -107,6 +111,10 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
         if self.hvac_mode == HVACMode.OFF:
             return HVACAction.OFF
         heat = self._heat_state()
+        if self._uses_state_power():
+            # ``state`` is power on these heaters, so it cannot tell heating from idle,
+            # and no field has been confirmed for that yet (see #69).
+            return None
         state = heat.get("state")
         if isinstance(state, int) and state == 1:
             return HVACAction.HEATING
@@ -162,9 +170,8 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set the HVAC mode (HEAT or OFF)."""
         on = hvac_mode == HVACMode.HEAT
-        await self.coordinator.async_publish_shadow_update(
-            build_heat_on_payload(on), device_id=self._device_id
-        )
+        payload = build_heat_state_payload(on) if self._uses_state_power() else build_heat_on_payload(on)
+        await self.coordinator.async_publish_shadow_update(payload, device_id=self._device_id)
 
     async def async_turn_on(self) -> None:
         """Turn the heater on."""
@@ -181,9 +188,10 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
             return
         # Home Assistant converts service input to the native unit before this call.
         target_raw = round(temperature * TEMP_SCALE_FACTOR)
-        await self.coordinator.async_publish_shadow_update(
-            build_heat_target_payload(target_raw), device_id=self._device_id
+        payload = (
+            build_heat_ttemp_payload(target_raw) if self._uses_state_power() else build_heat_target_payload(target_raw)
         )
+        await self.coordinator.async_publish_shadow_update(payload, device_id=self._device_id)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set the preset mode (manual or auto)."""
@@ -198,6 +206,9 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
 
     def _heat_state(self) -> Mapping[str, object]:
         return shadow_slice(self.coordinator, self._device_id, "heat")
+
+    def _uses_state_power(self) -> bool:
+        return self._heat_state().get("state_power") is True
 
 class VivosunAirConditionerClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateEntity):  # type: ignore[misc]
     """AeroLush C08 cooling controls. Other functions need device verification."""

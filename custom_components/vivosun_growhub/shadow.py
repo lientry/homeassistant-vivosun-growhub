@@ -163,6 +163,10 @@ class HeaterState(TypedDict, total=False):
     mode: int | None
     state: int | None
     target_temp: int | None
+    # True once the heater reports its target as ``tTemp``. Standalone AeroFlux
+    # firmware (e.g. VSHTW72) uses ``state`` (0/1) for power and ``tTemp`` for the
+    # target instead of ``on``/``targetTemp``.
+    state_power: bool
 
 
 class AirConditionerState(TypedDict, total=False):
@@ -529,6 +533,16 @@ def build_heat_target_payload(target_temp: int) -> dict[str, object]:
     return _build_desired_payload(SHADOW_KEY_HEATER, {"targetTemp": target_temp})
 
 
+def build_heat_state_payload(on: bool) -> dict[str, object]:
+    """Set power on heaters that report it as ``state`` (e.g. AeroFlux VSHTW72)."""
+    return _build_desired_payload(SHADOW_KEY_HEATER, {"state": int(on)})
+
+
+def build_heat_ttemp_payload(target_temp: int) -> dict[str, object]:
+    """Set the target on heaters that report it as ``tTemp`` (centi-degrees Celsius)."""
+    return _build_desired_payload(SHADOW_KEY_HEATER, {"tTemp": target_temp})
+
+
 def build_aircd_on_payload(on: bool) -> dict[str, object]:
     """Set the C08 power state."""
     return _build_desired_payload(SHADOW_KEY_AIRCON, {"state": int(on)})
@@ -705,6 +719,9 @@ def _parse_heat_state(heat: dict[str, object]) -> HeaterState:
         result["state"] = _as_int(heat["state"])
     if "targetTemp" in heat:
         result["target_temp"] = _normalize_sentinel_int(_as_int(heat["targetTemp"]))
+    if "tTemp" in heat:
+        result["target_temp"] = _normalize_sentinel_int(_as_int(heat["tTemp"]))
+        result["state_power"] = True
     return result
 
 
