@@ -188,12 +188,7 @@ class VivosunSpectrumSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity)
             raise ServiceValidationError(f"Unknown spectrum preset: {option}")
         if not self.available:
             raise HomeAssistantError("Spectrum controller is unavailable")
-        reported = shadow_slice(self.coordinator, self._device_id, "confirmed_spectrum")
-        mode = reported.get("mode")
-        in_plan = reported.get("inPlan")
-        if type(mode) is not int or mode != 0 or not (
-            in_plan is False or (type(in_plan) is int and in_plan == 0)
-        ):
+        if not self.coordinator.manual_restore_allowed(self._device_id, "light"):
             raise ServiceValidationError("Spectrum requires reported manual mode with no active plan")
         await self.coordinator.async_publish_shadow_update(
             build_light_spectrum_payload(SPECTRUM_PRESETS[option]), device_id=self._device_id, qos=1

@@ -306,8 +306,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._has_reported_fields: set[_FieldKey] = set()
         self._locally_commanded_fields: set[_FieldKey] = set()
         self._already_confirmed_tokens: dict[str, _ConfirmedCommandReceipt] = {}
-        self._confirmed_spectrum: dict[str, dict[str, int | None]] = {}
-        self._spectrum_report_provenance: dict[str, dict[str, _ReportedFieldProvenance]] = {}
+        self._confirmed_spectrum: dict[str, int | None] = {}
+        self._spectrum_report_provenance: dict[str, _ReportedFieldProvenance] = {}
         self.manual_preferences: ManualPreferences | None = None
         self._pending_manual_choices: dict[str, _PendingManualChoice] = {}
         self._manual_choice_generation = 0
@@ -1365,19 +1365,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         )
         self._clear_pending_field(key, pending.token)
 
-    def _reconcile_pending_field(
-        self, key: _FieldKey, value: object, version: int | None, timestamp: int | None,
-        *, reported_change: bool,
-    ) -> None:
-        pending = self._pending_fields.get(key)
-        if pending is None:
-            return
-        if (
-            _fresh_field_report(pending, version, timestamp, reported_change=reported_change)
-            and (value == pending.value or value not in pending.superseded_values)
-        ):
-            self._clear_pending_field(key, pending.token, notify=False)
-
     def _accept_pending_fields(self, device_id: str, document: dict[str, object]) -> None:
         """Cloud desired ACK establishes ordering, never physical confirmation."""
         token = document.get("clientToken")
@@ -1405,16 +1392,15 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     def _reconcile_reported_fields(
         self, device_id: str, document: dict[str, object], parsed: ShadowV1State, topic: str,
+        *, e42a: bool,
     ) -> None:
         """One readback/freshness path for supported controller fields."""
         body = document.get("current", document)
         if not isinstance(body, dict):
             return
         raw_version = body.get("version")
-        version = raw_version if type(raw_version) is int else None
+        version = raw_version if type(raw_version) is int and raw_version >= 0 else None
         reported = extract_shadow_reported(document)
-        device = self.get_device(device_id)
-        e42a = device is not None and client_model_token(device.client_id) == "VSCTLE42A"
         for channel in _CONTROLLER_CHANNELS:
             component = reported.get(channel) if isinstance(reported, dict) else None
             if not isinstance(component, dict):
@@ -1461,6 +1447,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     topic.endswith("/update/documents")
                     and _documents_changed_reported_field(document, channel, field, value, timestamp)
                 )
+                fresh_for_pending = pending is not None and _fresh_field_report(
+                    pending, version, timestamp, reported_change=reported_change,
+                )
+                settles = pending is not None and fresh_for_pending and (
+                    value == pending.value or value not in pending.superseded_values
+                )
                 ambiguous_get = pending is not None and topic.endswith("/get/accepted") and (
                     timestamp is None or (
                         pending.accepted_version is not None and version is not None
@@ -1475,18 +1467,31 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         )
                     ))
                 )
-                if ambiguous_get or stale:
+                program_mode = e42a and channel != "dFan" and field == "mode"
+                if ambiguous_get or stale or (program_mode and (
+                    (pending is not None and not (settles or (reported_change and fresh_for_pending)))
+                    or not _reported_field_is_fresh(
+                        self._manual_fact_provenance.get(key), _ReportedFieldProvenance(version, timestamp), topic,
+                    )
+                )):
                     cast("dict[str, object]", projected).pop(field, None)
                     if field == "level" and channel != "dFan":
                         cast("dict[str, object]", projected).pop("manual_level", None)
                     continue
                 # Missing metadata cannot erase previously known leaf ordering.
-                self._reported_fields[key] = _ReportedFieldProvenance(
+                accepted = _ReportedFieldProvenance(
                     version if version is not None else last.version if last else None,
                     timestamp if timestamp is not None else last.timestamp if last else None,
                 )
+                self._reported_fields[key] = accepted
+                if program_mode:
+                    self._manual_fact_provenance[key] = accepted
+                    self._confirmed_manual_facts.setdefault((device_id, channel), {})["mode"] = (
+                        value if type(value) is int and value != SENSOR_UNAVAILABLE_SENTINEL else None
+                    )
                 self._has_reported_fields.add(key)
-                self._reconcile_pending_field(key, value, version, timestamp, reported_change=reported_change)
+                if pending is not None and settles:
+                    self._clear_pending_field(key, pending.token, notify=False)
 
     def _reconcile_reported_cycle(
         self, device_id: str, channel: _Channel, body: dict[str, object],
@@ -2103,12 +2108,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         self._a22_accept_ack(device_id, document)
                     self._record_a22_reported(device_id, document, topic)
                     if device is not None and device.device_type == "controller":
-                        if client_model_token(device.client_id) == "VSCTL002":
+                        model = client_model_token(device.client_id)
+                        if model == "VSCTL002":
                             self._record_e25_selection(device_id, document, topic)
                         reported = extract_shadow_reported(document)
                         self._record_reported_spectrum(device_id, document, reported, topic)
-                        self._record_reported_manual_facts(device_id, document, reported, topic)
-                        self._reconcile_reported_fields(device_id, document, parsed_shadow, topic)
+                        e42a = model == "VSCTLE42A"
+                        self._record_reported_manual_facts(device_id, document, reported, topic, e42a=e42a)
+                        self._reconcile_reported_fields(device_id, document, parsed_shadow, topic, e42a=e42a)
                         if topic.endswith("/update/accepted"):
                             self._accept_pending_fields(device_id, document)
                         response_token = document.get("clientToken")
@@ -2609,7 +2616,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
     def _record_reported_spectrum(
         self, device_id: str, document: dict[str, object], reported: dict[str, object] | None, topic: str
     ) -> None:
-        """Cache only fresh, genuine reported spectrum and manual-plan facts."""
         light = reported.get("light") if isinstance(reported, dict) else None
         if not isinstance(light, dict):
             return
@@ -2623,49 +2629,33 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         metadata = metadata.get("reported") if isinstance(metadata, dict) else None
         light_metadata = metadata.get("light") if isinstance(metadata, dict) else None
 
-        fields: list[tuple[str, object, tuple[str, ...]]] = [
-            (key, light[key], (key,)) for key in ("mode", "inPlan", "spec") if key in light
-        ]
         manual = light.get("manu")
-        if "spec" not in light and isinstance(manual, dict) and "spec" in manual:
-            fields.append(("spec", manual["spec"], ("manu", "spec")))
-        if not fields:
+        path: tuple[str, ...]
+        if "spec" in light:
+            raw_value = light["spec"]
+            path = ("spec",)
+        elif isinstance(manual, dict) and "spec" in manual:
+            raw_value = manual["spec"]
+            path = ("manu", "spec")
+        else:
             return
 
-        # Other entities keep the coordinator's normal shadow projection. These
-        # independent facts must not borrow .8 light-LEVEL freshness evidence.
-        state_cache = getattr(self, "_confirmed_spectrum", None)
-        if state_cache is None:
-            state_cache = self._confirmed_spectrum = {}
-        provenance_cache = getattr(self, "_spectrum_report_provenance", None)
-        if provenance_cache is None:
-            provenance_cache = self._spectrum_report_provenance = {}
-        state = state_cache.setdefault(device_id, {})
-        provenance = provenance_cache.setdefault(device_id, {})
-
-        for key, raw_value, path in fields:
-            leaf = light_metadata
-            for part in path:
-                leaf = leaf.get(part) if isinstance(leaf, dict) else None
-            raw_timestamp = leaf.get("timestamp") if isinstance(leaf, dict) else None
-            timestamp = raw_timestamp if type(raw_timestamp) is int and raw_timestamp >= 0 else None
-            incoming = _ReportedFieldProvenance(version=version, timestamp=timestamp)
-            if not _reported_field_is_fresh(provenance.get(key), incoming, topic):
-                continue
-
-            # Explicit null, invalid and unavailable values invalidate old proof.
-            # The bool false flag is valid for inPlan, but not a manual mode code.
-            if key == "inPlan" and isinstance(raw_value, bool):
-                value: int | None = int(raw_value)
-            elif type(raw_value) is int and raw_value != SENSOR_UNAVAILABLE_SENTINEL:
-                value = raw_value
-            else:
-                value = None
-            state[key] = value
-            provenance[key] = incoming
+        leaf = light_metadata
+        for part in path:
+            leaf = leaf.get(part) if isinstance(leaf, dict) else None
+        raw_timestamp = leaf.get("timestamp") if isinstance(leaf, dict) else None
+        timestamp = raw_timestamp if type(raw_timestamp) is int and raw_timestamp >= 0 else None
+        incoming = _ReportedFieldProvenance(version=version, timestamp=timestamp)
+        if not _reported_field_is_fresh(self._spectrum_report_provenance.get(device_id), incoming, topic):
+            return
+        self._confirmed_spectrum[device_id] = (
+            raw_value if type(raw_value) is int and raw_value != SENSOR_UNAVAILABLE_SENTINEL else None
+        )
+        self._spectrum_report_provenance[device_id] = incoming
 
     def _record_reported_manual_facts(
         self, device_id: str, document: dict[str, object], reported: dict[str, object] | None, topic: str,
+        *, e42a: bool,
     ) -> None:
         """Keep confirmed per-component manual/plan facts apart from desired fallback."""
         if not isinstance(reported, dict):
@@ -2682,7 +2672,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if not isinstance(component, dict):
                 continue
             component_metadata = metadata.get(channel) if isinstance(metadata, dict) else None
-            for field in ("mode", "inPlan"):
+            for field in ("inPlan",) if e42a and channel != "dFan" else ("mode", "inPlan"):
                 if field not in component:
                     continue
                 raw_value = component[field]
@@ -2719,8 +2709,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             "mqtt_connected": self.is_mqtt_connected,
         }
         shadows = cast("dict[str, dict[str, object]]", snapshot["shadows"])
-        for device_id, confirmed in getattr(self, "_confirmed_spectrum", {}).items():
-            shadows.setdefault(device_id, {})["confirmed_spectrum"] = dict(confirmed)
+        for device_id, confirmed in self._confirmed_spectrum.items():
+            shadows.setdefault(device_id, {})["confirmed_spectrum"] = {"spec": confirmed}
         for (device_id, channel, field), pending in self._pending_fields.items():
             component = shadows.setdefault(device_id, {}).setdefault(channel, {})
             if not isinstance(component, dict):

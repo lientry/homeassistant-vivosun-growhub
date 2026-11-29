@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
@@ -13,7 +15,7 @@ from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.fan import VivosunCirculationFanEntity
 from custom_components.vivosun_growhub.light import VivosunLightEntity
 from custom_components.vivosun_growhub.models import RuntimeData
-from custom_components.vivosun_growhub.select import VivosunLightModeSelect, async_setup_entry
+from custom_components.vivosun_growhub.select import VivosunLightModeSelect, VivosunSpectrumSelect, async_setup_entry
 from tests.test_fan import _controller_device, _StubCoordinator
 from tests.test_light_pending import _receive, _setup
 
@@ -204,5 +206,115 @@ async def test_mode_confirmation_is_independent_of_newer_light_output(hass: Home
         assert mode.current_option == "Cycle"
         assert ("light-0", "light", "mode") not in coordinator._pending_fields
         assert VivosunLightEntity(coordinator, "light-0").brightness == 128
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_older_get_does_not_authorize_manual_while_mode_is_pending(hass: HomeAssistant) -> None:
+    coordinator, mqtt, _ = _setup(hass)
+    thing = "vivosun-VSCTLE42A-test"
+    coordinator._devices = [replace(coordinator._devices[0], client_id=thing)]
+    coordinator._build_topic_maps()
+    fan = VivosunCirculationFanEntity(coordinator, "light-0")
+    try:
+        await _receive(coordinator, thing, "get/accepted", {
+            "version": 100, "state": {"reported": {"cFan": {"mode": 1, "inPlan": 0}}},
+            "metadata": {"reported": {"cFan": {"mode": {"timestamp": 1000}}}},
+        })
+        await fan.async_set_preset_mode("manual")
+        token = mqtt.published[-1][1]["clientToken"]
+        await _receive(coordinator, thing, "update/accepted", {
+            "version": 102, "clientToken": token, "state": {"desired": {"cFan": {"mode": 0}}},
+        })
+        await _receive(coordinator, thing, "get/accepted", {
+            "version": 101, "state": {"reported": {"cFan": {"mode": 0}}},
+            "metadata": {"reported": {"cFan": {"mode": {"timestamp": 1010}}}},
+        })
+        assert not coordinator.manual_restore_allowed("light-0", "cFan")
+        assert ("light-0", "cFan", "mode") in coordinator._pending_fields
+
+        await _receive(coordinator, thing, "update/rejected", {"clientToken": token, "code": 403})
+        assert fan.preset_mode == "cycle"
+        assert not coordinator.manual_restore_allowed("light-0", "cFan")
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_mode_report_without_timestamp_preserves_leaf_order(hass: HomeAssistant) -> None:
+    coordinator, _, _ = _setup(hass)
+    thing = "vivosun-VSCTLE42A-test"
+    coordinator._devices = [replace(coordinator._devices[0], client_id=thing)]
+    coordinator._build_topic_maps()
+    mode = VivosunLightModeSelect(coordinator, "light-0")
+    try:
+        await _receive(coordinator, thing, "get/accepted", {
+            "version": 100, "state": {"reported": {"light": {"mode": 0, "inPlan": 0}}},
+            "metadata": {"reported": {"light": {"mode": {"timestamp": 1000}}}},
+        })
+        await _receive(coordinator, thing, "update/accepted", {
+            "version": 101, "state": {"reported": {"light": {"mode": 1}}},
+        })
+        assert mode.current_option == "Cycle"
+        await _receive(coordinator, thing, "get/accepted", {
+            "version": 102, "state": {"reported": {"light": {"mode": 0}}},
+            "metadata": {"reported": {"light": {"mode": {"timestamp": 900}}}},
+        })
+        assert mode.current_option == "Cycle"
+        assert not coordinator.manual_restore_allowed("light-0", "light")
+
+        await _receive(coordinator, thing, "update/accepted", {
+            "version": 103, "state": {"reported": {"light": {"mode": 0}}},
+            "metadata": {"reported": {"light": {"mode": {"timestamp": 1030}}}},
+        })
+        assert mode.current_option == "Manual"
+        assert coordinator.manual_restore_allowed("light-0", "light")
+    finally:
+        await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize(("read_version", "ack_has_timestamp"), [(101, True), (103, True), (103, False)])
+async def test_spectrum_write_requires_accepted_manual_report(
+    hass: HomeAssistant, read_version: int, ack_has_timestamp: bool,
+) -> None:
+    coordinator, mqtt, _ = _setup(hass)
+    thing = "vivosun-VSCTLE42A-test"
+    coordinator._devices = [replace(coordinator._devices[0], client_id=thing)]
+    coordinator._build_topic_maps()
+    publish = mqtt.publish = AsyncMock()
+    mode = VivosunLightModeSelect(coordinator, "light-0")
+    spectrum = VivosunSpectrumSelect(coordinator, "light-0")
+    try:
+        await _receive(coordinator, thing, "get/accepted", {
+            "version": 100, "state": {"reported": {"light": {"mode": 1, "inPlan": 0, "spec": 50}}},
+            "metadata": {"reported": {"light": {"mode": {"timestamp": 1000}}}},
+        })
+        await mode.async_select_option("Manual")
+        token = json.loads(publish.await_args.args[1])["clientToken"]
+        desired_metadata = {"light": {"mode": {"timestamp": 1020}}} if ack_has_timestamp else {}
+        await _receive(coordinator, thing, "update/accepted", {
+            "version": 102, "clientToken": token, "state": {"desired": {"light": {"mode": 0}}},
+            "metadata": {"desired": desired_metadata},
+        })
+        await _receive(coordinator, thing, "get/accepted", {
+            "version": read_version, "state": {"reported": {"light": {"mode": 0, "spec": 20}}},
+            "metadata": {"reported": {"light": {"mode": {"timestamp": 1010}}}},
+        })
+        assert spectrum.current_option == "Seedling"
+        with pytest.raises(ServiceValidationError, match="manual mode"):
+            await spectrum.async_select_option("Bloom")
+        assert mode.current_option == "Cycle"
+        assert ("light-0", "light", "mode") in coordinator._pending_fields
+        assert publish.await_count == 1
+
+        await _receive(coordinator, thing, "update/accepted", {
+            "version": 104, "state": {"reported": {"light": {"mode": 0}}},
+            "metadata": {"reported": {"light": {"mode": {"timestamp": 1040}}}},
+        })
+        assert mode.current_option == "Manual"
+        assert ("light-0", "light", "mode") not in coordinator._pending_fields
+        await spectrum.async_select_option("Bloom")
+        assert publish.await_count == 2
+        assert publish.await_args.kwargs == {"qos": 1}
+        assert json.loads(publish.await_args.args[1])["state"] == {"desired": {"light": {"manu": {"spec": 100}}}}
     finally:
         await coordinator.async_shutdown()
