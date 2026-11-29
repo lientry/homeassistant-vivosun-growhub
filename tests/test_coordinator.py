@@ -1477,6 +1477,52 @@ async def test_support_capture_candidates_follow_committed_inventory(
         await coordinator.async_shutdown()
 
 
+async def test_active_capture_keeps_one_inventory_snapshot(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    entered, resume = asyncio.Event(), asyncio.Event()
+    subscribe = _MqttStub.subscribe
+
+    async def delayed(mqtt: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(mqtt, topics)
+        if mqtt.client_id and mqtt.client_id.startswith("ha-vivosun-probe-") and not entered.is_set():
+            entered.set()
+            await resume.wait()
+
+    monkeypatch.setattr(_MqttStub, "subscribe", delayed)
+    try:
+        await _start_gardens(coordinator)
+        await coordinator.async_start_support_capture(max_events=100)
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        probe = _MqttStub.instances[-1]
+        first, second, empty = api.gardens.gardens
+        api.devices[1] = replace(api.devices[1], mqtt_route=MqttRoute("replacement", "capture/new"))
+        api.gardens = GardenInventory((
+            replace(first, members=(GardenMember("device-1", "replacement"),)), second, empty,
+        ))
+        await coordinator.async_refresh_inventory(force=True)
+        resume.set()
+        await coordinator._support_capture_task
+        assert {topic for topic, *_ in probe.published} == {
+            "$aws/things/thing-1/shadow/get", "$aws/things/thing-2/shadow/get",
+        }
+        assert [result["status"] for result in coordinator.support_capture_snapshot()["shadow_read_results"]] == [
+            "accepted", "accepted",
+        ]
+
+        await coordinator.async_stop_support_capture()
+        await coordinator.async_start_support_capture(max_events=100)
+        await coordinator._support_capture_task
+        assert {topic for topic, *_ in _MqttStub.instances[-1].published} == {
+            "$aws/things/replacement/shadow/get", "$aws/things/thing-2/shadow/get",
+        }
+    finally:
+        resume.set()
+        await coordinator.async_shutdown()
+
+
 async def test_camera_only_refresh_discovers_inventory_then_route_and_route_loss(
     hass: HomeAssistant, monkeypatch: MonkeyPatch,
 ) -> None:
@@ -1980,6 +2026,7 @@ async def test_desired_documents_do_not_recover_manual_authority(
 @pytest.mark.parametrize(("model", "reacquire", "first_report"), [
     ("VSCTL001", False, None),
     ("VSCTL001", False, {}),
+    ("VSCTL001", False, {"cFan": {"mode": -6666, "inPlan": -6666}}),
     ("VSCTL001", True, {"cFan": {"mode": -6666, "inPlan": -6666}}),
     ("VSCTL002", False, None),
     ("VSCTL002", True, None),
@@ -2040,7 +2087,7 @@ async def test_manual_recovery_retries_despite_healthy_telemetry(
         }).encode())
         assert not coordinator.manual_restore_allowed("device-1", "cFan")
         await mqtt.emit(accepted, json.dumps({
-            "version": 11, "clientToken": requests()[-1],
+            "version": 10, "clientToken": requests()[-1],
             "state": {"reported": {"ctrlTyp": 4, "cFan": {"mode": 0}}},
         }).encode())
         assert not coordinator.manual_restore_allowed("device-1", "cFan")
@@ -2048,8 +2095,8 @@ async def test_manual_recovery_retries_despite_healthy_telemetry(
         await coordinator._async_refresh_stale_shadow_states()
         assert len(requests()) == 3
         await mqtt.emit(accepted, json.dumps({
-            "version": 11, "clientToken": requests()[-1],
-            "state": {"reported": {"cFan": {"inPlan": 0}}},
+            "version": 10, "clientToken": requests()[-1],
+            "state": {"reported": {"cFan": {"mode": 1, "inPlan": 0}}},
         }).encode())
         assert coordinator.manual_restore_allowed("device-1", "cFan")
         coordinator._last_shadow_refresh_request_at["device-1"] -= timedelta(seconds=31)
@@ -3109,7 +3156,7 @@ async def test_connect_mqtt_defers_active_support_capture_topics_if_subscription
     await coordinator.async_start()
     await coordinator.async_start_support_capture(max_events=100)
 
-    async def _fail_subscribe() -> None:
+    async def _fail_subscribe(_client: _MqttStub, _devices: tuple[CaptureDevice, ...]) -> None:
         raise MQTTConnectionError("MQTT client disconnected")
 
     coordinator._async_subscribe_support_capture_topics = _fail_subscribe  # type: ignore[method-assign]
@@ -3393,7 +3440,7 @@ async def test_reacquired_route_accepts_current_ack_in_either_order(
         mqtt = _MqttStub.instances[0]
         get_topic = TOPIC_SHADOW_GET_ACCEPTED.format(thing="thing-1")
         ack_topic = TOPIC_SHADOW_UPDATE_ACCEPTED.format(thing="thing-1")
-        reported = {"light": {"mode": 0, "inPlan": 0, "lv": 50}}
+        reported = {"light": {"mode": 0, "inPlan": 0, "lv": 50, "spec": 50}}
         await mqtt.emit(get_topic, json.dumps({"version": 70, "state": {"reported": reported}}).encode())
         api.devices[1] = replace(original, mqtt_route=None)
         api.gardens = GardenInventory((
@@ -3411,6 +3458,8 @@ async def test_reacquired_route_accepts_current_ack_in_either_order(
         }).encode())
         assert coordinator.manual_restore_allowed("device-1", "light")
 
+        spectrum = VivosunSpectrumSelect(coordinator, "device-1")
+        assert spectrum.current_option == "Vegetative"
         coordinator.manual_preferences = ManualPreferences(hass, "reacquired-light", True)
         await coordinator.async_publish_light_level(80, device_id="device-1", remember_selection=True)
         command = json.loads(mqtt.published[-1][1])
@@ -3447,7 +3496,7 @@ async def test_reacquired_route_accepts_current_ack_in_either_order(
         assert coordinator.remembered_manual_selection("device-1", "light") == 80
         assert coordinator._shadow_states["device-1"]["light"]["level"] == 50
         assert coordinator.manual_restore_allowed("device-1", "light")
-        assert coordinator._shadow_states["device-1"]["light"].get("spectrum") is None
+        assert spectrum.current_option == "Vegetative"
         assert coordinator._shadow_versions["thing-1"] == read_version
     finally:
         await coordinator.async_shutdown()

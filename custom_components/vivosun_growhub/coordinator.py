@@ -2248,7 +2248,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         self._record_reported_spectrum(device_id, document, reported, topic)
                         e42a = model == "VSCTLE42A"
                         eligible_modes = self._record_reported_manual_facts(
-                            device_id, document, reported, topic, e42a=e42a,
+                            device, document, reported, topic, e42a=e42a,
                         )
                         self._reconcile_reported_fields(
                             device_id, document, parsed_shadow, topic, e42a=e42a, eligible_modes=eligible_modes,
@@ -2497,8 +2497,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         """Collect available evidence without a deadline on the entire capture."""
         self._support_capture.record("capture_initializing")
         try:
-            if self._capture_devices:
-                await self._async_start_support_capture_probe()
+            await self._async_start_support_capture_probe()
             # Bootstrap fetched point-log data before capture was enabled.
             await self._refresh_point_log()
         except asyncio.CancelledError:
@@ -2527,12 +2526,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     def _support_capture_topic_names(self) -> list[str]:
         """Return exact, account-discovered topics without wildcard probes."""
-        return self._support_capture_classic_topic_names()
+        return self._capture_topics(tuple(self._capture_devices[:SUPPORT_CAPTURE_MAX_DEVICES]))
 
-    def _support_capture_classic_topic_names(self) -> list[str]:
-        """Return only classic snapshot and transition topics for discovered things."""
+    @staticmethod
+    def _capture_topics(devices: tuple[CaptureDevice, ...]) -> list[str]:
         topics: list[str] = []
-        for device in self._capture_devices[:SUPPORT_CAPTURE_MAX_DEVICES]:
+        for device in devices:
             topics.extend(
                 f"$aws/things/{device.client_id}/shadow/{suffix}"
                 for suffix in (
@@ -2555,16 +2554,13 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             data={"reason": reason, "primary_mqtt_connected": self.is_mqtt_connected},
         )
 
-    async def _async_subscribe_support_capture_topics(self) -> None:
+    async def _async_subscribe_support_capture_topics(
+        self, probe_client: MQTTClient, devices: tuple[CaptureDevice, ...],
+    ) -> None:
         """Subscribe to known topics and collect exact classic snapshots."""
-        classic_topics = self._support_capture_classic_topic_names()
-        probe_client = self._support_capture_probe_client
-        accepted = await self._async_subscribe_capture_filters(classic_topics, probe_client)
+        accepted = await self._async_subscribe_capture_filters(self._capture_topics(devices), probe_client)
         await asyncio.gather(
-            *(
-                self._async_capture_shadow(device, accepted)
-                for device in self._capture_devices[:SUPPORT_CAPTURE_MAX_DEVICES]
-            )
+            *(self._async_capture_shadow(probe_client, device, accepted) for device in devices)
         )
 
     async def _async_subscribe_capture_filters(self, topics: list[str], mqtt_client: MQTTClient | None) -> set[str]:
@@ -2613,12 +2609,13 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         )
         return accepted
 
-    async def _async_capture_shadow(self, device: CaptureDevice, accepted_topics: set[str]) -> None:
+    async def _async_capture_shadow(
+        self, mqtt_client: MQTTClient, device: CaptureDevice, accepted_topics: set[str],
+    ) -> None:
         """Request one classic snapshot and correlate its response without changing entities."""
         model = {"model_token": model_from_client_id(device.client_id).upper()}
-        mqtt_client = self._support_capture_probe_client
         response_topic = f"$aws/things/{device.client_id}/shadow/get/accepted"
-        if mqtt_client is None or not mqtt_client.is_connected:
+        if mqtt_client is not self._support_capture_probe_client or not mqtt_client.is_connected:
             self._support_capture.record_shadow_read_result(
                 device.client_id, {**model, "status": "deferred", "reason": "probe_disconnected"}
             )
@@ -2651,10 +2648,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     async def _async_start_support_capture_probe(self) -> None:
         """Start or refresh a dedicated probe MQTT client for recon subscriptions."""
-        if not self._support_capture.active or not self._capture_devices:
+        devices = tuple(self._capture_devices[:SUPPORT_CAPTURE_MAX_DEVICES])
+        if not self._support_capture.active or not devices:
             return
         await self._disconnect_support_capture_probe_client()
-        primary = self._capture_devices[0]
+        primary = devices[0]
         probe_client: MQTTClient | None = None
         stage = "aws_identity"
         try:
@@ -2673,7 +2671,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 label="support-capture-probe",
                 subscribe_required_topics=False,
             )
-            probe_client.add_message_callback(self._handle_support_capture_probe_publish)
+            probe_client.add_message_callback(
+                partial(self._handle_support_capture_probe_publish, probe_client, devices)
+            )
             async with asyncio.timeout(30):
                 await probe_client.connect()
         except asyncio.CancelledError:
@@ -2683,13 +2683,13 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         except Exception as err:
             self._logger.debug("Support capture probe connection failed", exc_info=True)
             self._record_support_capture_subscription_deferred("probe_connection_failed")
-            for topic in self._support_capture_topic_names():
+            for topic in self._capture_topics(devices):
                 self._support_capture.record_subscription_result(
                     topic,
                     status="deferred",
                     reason="probe_connection_failed",
                 )
-            for device in self._capture_devices[:SUPPORT_CAPTURE_MAX_DEVICES]:
+            for device in devices:
                 self._support_capture.record_shadow_read_result(
                     device.client_id,
                     {
@@ -2705,11 +2705,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return
         self._support_capture_probe_client = probe_client
         try:
-            await self._async_subscribe_support_capture_topics()
+            await self._async_subscribe_support_capture_topics(probe_client, devices)
         except Exception:
             self._logger.debug("Support capture probe subscriptions failed", exc_info=True)
             self._record_support_capture_subscription_deferred()
-            for topic in self._support_capture_topic_names():
+            for topic in self._capture_topics(devices):
                 self._support_capture.record_subscription_result(
                     topic,
                     status="deferred",
@@ -2717,14 +2717,16 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 )
             await self._disconnect_support_capture_probe_client()
 
-    async def _handle_support_capture_probe_publish(self, topic: str, payload: bytes, qos: int) -> None:
+    async def _handle_support_capture_probe_publish(
+        self, probe_client: MQTTClient, devices: tuple[CaptureDevice, ...], topic: str, payload: bytes, qos: int,
+    ) -> None:
         """Record probe-only MQTT messages without affecting entity state."""
-        if not self._support_capture.active:
+        if not self._support_capture.active or probe_client is not self._support_capture_probe_client:
             return
         device = next(
             (
                 device
-                for device in self._capture_devices[:SUPPORT_CAPTURE_MAX_DEVICES]
+                for device in devices
                 if topic.startswith(f"$aws/things/{device.client_id}/shadow/")
                 or (device.topic_prefix and topic.startswith(device.topic_prefix + "/"))
             ),
@@ -2856,7 +2858,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         )
 
     def _record_reported_manual_facts(
-        self, device_id: str, document: dict[str, object], reported: dict[str, object] | None, topic: str,
+        self, device: DeviceInfo, document: dict[str, object], reported: dict[str, object] | None, topic: str,
         *, e42a: bool,
     ) -> set[_Channel]:
         """Keep confirmed per-component manual/plan facts apart from desired fallback."""
@@ -2865,22 +2867,18 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return set()
         raw_version = current.get("version")
         version = raw_version if type(raw_version) is int and raw_version >= 0 else None
+        device_id = device.device_id
         recovery = self._manual_fact_recovery.get(device_id)
-        device = self.get_device(device_id)
+        route = device.mqtt_route
         recovering = recovery is not None or (
-            device is not None and device.mqtt_route is not None
-            and device.mqtt_route.thing in self._shadow_route_boundaries
+            route is not None and route.thing in self._shadow_route_boundaries
         )
-        current_read = False
+        current_read = recovering and topic.endswith("/get/accepted")
         if recovery is not None:
-            token = document.get("clientToken")
-            current_read = (
-                topic.endswith("/get/accepted") and isinstance(token, str) and token == recovery.read_token
-            )
             if version is None:
                 return set()
             if current_read:
-                highest = self._shadow_versions.get(device.mqtt_route.thing) if device and device.mqtt_route else None
+                highest = self._shadow_versions.get(route.thing) if route else None
                 if any(floor is not None and version < floor for floor in (recovery.retired_version, highest)):
                     return set()
                 recovery.read_token = None
@@ -2919,7 +2917,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 ):
                     continue
                 if not _reported_field_is_fresh(previous, incoming, topic) and not (
-                    current_read and field not in facts and previous is not None
+                    current_read and facts.get(field) is None and previous is not None
                     and (previous.version is None or (version is not None and version >= previous.version))
                     and (previous.timestamp is None or timestamp is None or timestamp >= previous.timestamp)
                 ):
