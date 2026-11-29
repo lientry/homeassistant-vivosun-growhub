@@ -15,6 +15,7 @@ from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available
 from .ports import A22_PORTS
 from .vseed import SETTING_LIMITS, STAGES, command, reported_seed
+from .x42 import AI_SETTINGS, HUMIDITY_SETTINGS, is_x42, watch_accessory
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 
     from .models import DeviceInfo as VivosunDeviceInfo
     from .models import RuntimeData
+    from .x42 import Path, Setting
 
 _SETTINGS = {
     "tTemp": ("Root Temperature", 100, UnitOfTemperature.CELSIUS),
@@ -49,9 +51,52 @@ async def async_setup_entry(
             return [VivosunA22Number(coordinator, device.device_id, port, field)
                     for port in A22_PORTS
                     for field in ("onDur", "offDur", "tMin", "tMax", "hMin", "hMax")]
+        if is_x42(device):
+            return [VivosunX42Number(coordinator, device.device_id, ("algo", "target", key), setting)
+                    for key, setting in AI_SETTINGS.items()]
         return []
 
     watch_devices(entry, coordinator, async_add_entities, factory)
+    watch_accessory(entry, coordinator, async_add_entities, "hmdf", lambda device_id: [
+        VivosunX42Number(coordinator, device_id, path, setting)
+        for path, setting in HUMIDITY_SETTINGS.items()
+    ])
+
+
+class VivosunX42Number(CoordinatorEntity[VivosunCoordinator], NumberEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_mode = NumberMode.BOX
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str, path: Path, setting: Setting) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._path = path
+        self._setting = setting
+        self._attr_name = setting.name
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_{setting.key}"
+        self._attr_native_min_value = setting.low / setting.scale
+        self._attr_native_max_value = setting.high / setting.scale
+        self._attr_native_step = setting.step / setting.scale
+        self._attr_native_unit_of_measurement = setting.unit
+        if setting.unit == UnitOfTemperature.CELSIUS:
+            self._attr_device_class = NumberDeviceClass.TEMPERATURE
+        elif setting.unit == UnitOfTime.SECONDS:
+            self._attr_device_class = NumberDeviceClass.DURATION
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.x42_has(self._device_id, self._path)
+
+    @property
+    def native_value(self) -> float | None:
+        return self._setting.decode(self.coordinator.x42_value(self._device_id, self._path))
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_set_x42(self._device_id, self._path, value)
 
 
 class VivosunA22Number(CoordinatorEntity[VivosunCoordinator], NumberEntity):  # type: ignore[misc]

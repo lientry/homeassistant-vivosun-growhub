@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import ClimateEntityFeature, HVACAction, HVACMode
 from homeassistant.const import UnitOfTemperature
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, MODE_AUTO, MODE_MANUAL, SENSOR_UNAVAILABLE_SENTINEL, TEMP_SCALE_FACTOR
@@ -23,6 +24,7 @@ from .shadow import (
     build_heat_target_payload,
     build_heat_ttemp_payload,
 )
+from .x42 import watch_accessory
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -63,6 +65,9 @@ async def async_setup_entry(
         return []
 
     watch_devices(entry, coordinator, async_add_entities, factory)
+    watch_accessory(entry, coordinator, async_add_entities, "heat", lambda device_id: [
+        VivosunX42Heater(coordinator, entry, device_id),
+    ])
 
 
 class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateEntity):  # type: ignore[misc]
@@ -95,7 +100,7 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
         self._attr_preset_modes = list(_HEAT_PRESETS)
 
     @property
-    def hvac_mode(self) -> HVACMode:
+    def hvac_mode(self) -> HVACMode | None:
         """Return the current HVAC mode."""
         heat = self._heat_state()
         if self._uses_state_power():
@@ -207,6 +212,83 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
     def _uses_state_power(self) -> bool:
         device = self.coordinator.get_device(self._device_id)
         return device is not None and device.heater_uses_state_power
+
+
+class VivosunX42Heater(VivosunHeaterClimateEntity):
+    _attr_supported_features = _EXPLICIT_TURN_FEATURES | ClimateEntityFeature.TARGET_TEMPERATURE
+
+    def __init__(self, coordinator: VivosunCoordinator, entry: ConfigEntry, device_id: str) -> None:
+        super().__init__(coordinator, entry, device_id)
+        self._attr_preset_modes = []
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.x42_paired(self._device_id, "heat")
+
+    @property
+    def hvac_mode(self) -> HVACMode | None:
+        state = self.coordinator.x42_value(self._device_id, ("heat", "state"))
+        if state == 1:
+            return HVACMode.HEAT
+        if state == 0:
+            return HVACMode.OFF
+        return None
+
+    @property
+    def hvac_action(self) -> HVACAction | None:
+        if self.hvac_mode == HVACMode.OFF and self.coordinator.x42_ai_active(self._device_id) is False:
+            return HVACAction.OFF
+        return None
+
+    @property
+    def native_target_temperature(self) -> float | None:
+        raw = self.coordinator.x42_value(self._device_id, ("heat", "tTemp"))
+        return raw / TEMP_SCALE_FACTOR if raw is not None and 0 <= raw <= 4000 else None
+
+    @property
+    def min_temp(self) -> float:
+        limits = self.coordinator.x42_heater_limits(self._device_id)
+        return limits[0] if limits is not None else self._attr_min_temp
+
+    @property
+    def max_temp(self) -> float:
+        limits = self.coordinator.x42_heater_limits(self._device_id)
+        return limits[1] if limits is not None else self._attr_max_temp
+
+    @property
+    def supported_features(self) -> ClimateEntityFeature:
+        if (self.coordinator.x42_heater_limits(self._device_id) is None
+                or not self.coordinator.x42_has(self._device_id, ("heat", "tTemp"))):
+            return _EXPLICIT_TURN_FEATURES
+        return self._attr_supported_features
+
+    @property
+    def native_current_temperature(self) -> float | None:
+        raw = sensor_slice(self.coordinator, self._device_id).get("probe_temperature")
+        return raw / TEMP_SCALE_FACTOR if type(raw) is int and raw != SENSOR_UNAVAILABLE_SENTINEL else None
+
+    @property
+    def preset_mode(self) -> str | None:
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        level = self.coordinator.x42_value(self._device_id, ("heat", "lv"))
+        return {"reported_level": level} if level is not None and 0 <= level <= 100 else {}
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode not in (HVACMode.OFF, HVACMode.HEAT):
+            raise ServiceValidationError("Unsupported X42 heater HVAC mode")
+        await self.coordinator.async_set_x42(self._device_id, ("heat", "state"), int(hvac_mode == HVACMode.HEAT))
+
+    async def async_set_temperature(self, **kwargs: object) -> None:
+        value = kwargs.get("temperature")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ServiceValidationError("Invalid X42 heater temperature")
+        await self.coordinator.async_set_x42(self._device_id, ("heat", "tTemp"), value)
+
+    async def async_set_preset_mode(self, preset_mode: str) -> None:
+        raise ServiceValidationError("X42 paired heater presets are not qualified")
 
 
 class VivosunAirConditionerClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateEntity):  # type: ignore[misc]

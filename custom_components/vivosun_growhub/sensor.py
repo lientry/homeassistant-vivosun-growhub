@@ -37,6 +37,7 @@ from .garden_display import GardenScheduleClock, GardenSelection, garden_stage_c
 from .ports import E25_CONFIGURED_DEVICES, E42AP_CONFIGURED_DEVICES, E42AP_CONFIGURED_PORTS, configured_port_device
 from .shadow import cfan_shadow_to_percentage, dfan_shadow_to_percentage
 from .vseed import reported_seed
+from .x42 import accessory_attributes, is_x42, watch_accessory
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from .gardens import Garden
     from .models import DeviceInfo as VivosunDeviceInfo
     from .models import RuntimeData
+    from .x42 import Accessory
 
 _PLAN_AUTO_MODE = 2
 
@@ -316,9 +318,17 @@ async def async_setup_entry(
             )
         elif device.model_token == MODEL_E25:
             entities.append(VivosunConfiguredPortSensor(coordinator, device.device_id, "ctrlTyp", "USB Port"))
+        if is_x42(device):
+            entities.extend(VivosunX42VPDTarget(coordinator, device.device_id, day) for day in (True, False))
         return entities
 
     watch_devices(entry, coordinator, async_add_entities, factory, allow_unrouted=True)
+    watch_accessory(entry, coordinator, async_add_entities, "heat", lambda device_id: [
+        VivosunX42AccessoryLevel(coordinator, device_id, "heat"),
+    ])
+    watch_accessory(entry, coordinator, async_add_entities, "hmdf", lambda device_id: [
+        VivosunX42AccessoryLevel(coordinator, device_id, "hmdf"),
+    ])
 
     def garden_factory(garden: Garden) -> list[SensorEntity]:
         entities: list[SensorEntity] = [
@@ -336,6 +346,63 @@ async def async_setup_entry(
         return entities
 
     watch_gardens(entry, coordinator, async_add_entities, garden_factory)
+
+
+class VivosunX42VPDTarget(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_native_unit_of_measurement = "kPa"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str, day: bool) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._field = "tarVD" if day else "tarVN"
+        period = "day" if day else "night"
+        self._attr_name = f"AI Target VPD {period.title()}"
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_ai_target_vpd_{period}"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.x42_has(self._device_id, ("algo", "target", self._field))
+
+    @property
+    def native_value(self) -> float | None:
+        raw = self.coordinator.x42_value(self._device_id, ("algo", "target", self._field))
+        return raw / 100 if raw is not None and 0 <= raw <= 2000 else None
+
+
+class VivosunX42AccessoryLevel(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str, accessory: Accessory) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._accessory = accessory
+        name = "Heater" if accessory == "heat" else "Humidifier"
+        self._attr_name = f"{name} Reported Level"
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_{name.lower()}_reported_level"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.x42_paired(self._device_id, self._accessory)
+
+    @property
+    def native_value(self) -> int | None:
+        raw = self.coordinator.x42_value(self._device_id, (self._accessory, "lv"))
+        return raw if raw is not None and 0 <= raw <= 100 else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        return accessory_attributes(self.coordinator, self._device_id, self._accessory)
 
 
 class VivosunConfiguredPortSensor(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]

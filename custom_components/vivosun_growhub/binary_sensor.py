@@ -12,6 +12,7 @@ from .coordinator import VivosunCoordinator
 from .devices import MODEL_H05, MODEL_X42
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
+from .x42 import watch_accessory
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -46,6 +47,9 @@ async def async_setup_entry(
         return entities
 
     watch_devices(entry, coordinator, async_add_entities, factory)
+    watch_accessory(entry, coordinator, async_add_entities, "hmdf", lambda device_id: [
+        VivosunX42LowWater(coordinator, device_id),
+    ])
 
 
 class VivosunConnectionBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], BinarySensorEntity):  # type: ignore[misc]
@@ -127,3 +131,14 @@ class VivosunAIModeBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], Bin
     @property
     def is_on(self) -> bool | None:
         return self.coordinator.x42_ai_active(self._device_id)
+
+
+class VivosunX42LowWater(VivosunLowWaterBinarySensorEntity):
+    @property
+    def available(self) -> bool:
+        return self.coordinator.x42_paired(self._device_id, "hmdf")
+
+    @property
+    def is_on(self) -> bool | None:
+        raw = self.coordinator.x42_value(self._device_id, ("hmdf", "waterWarn"))
+        return raw == 32 if raw in (0, 32) else None

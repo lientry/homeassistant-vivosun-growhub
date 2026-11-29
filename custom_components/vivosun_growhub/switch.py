@@ -15,6 +15,7 @@ from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 from .ports import PORTS_BY_MODEL, PortReport, build_manual_port_payload, reported_port
 from .vseed import STAGES, command, reported_seed
+from .x42 import is_x42
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -63,6 +64,8 @@ async def async_setup_entry(
     def factory(device: VivosunDeviceInfo) -> list[SwitchEntity]:
         entities: list[SwitchEntity] = []
         model = device.model_token
+        if is_x42(device):
+            entities.append(VivosunX42AISwitch(coordinator, device.device_id))
         if model in PORTS_BY_MODEL:
             entities.extend(
                 VivosunPortSwitch(coordinator, device.device_id, port, model) for port in PORTS_BY_MODEL[model]
@@ -81,6 +84,34 @@ async def async_setup_entry(
         return entities
 
     watch_devices(entry, coordinator, async_add_entities, factory)
+
+
+class VivosunX42AISwitch(CoordinatorEntity[VivosunCoordinator], SwitchEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_name = "AI Control"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_ai_control"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        return self.is_on is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.x42_ai_active(self._device_id)
+
+    async def async_turn_on(self, **kwargs: object) -> None:
+        await self.coordinator.async_set_x42_ai(self._device_id, True)
+
+    async def async_turn_off(self, **kwargs: object) -> None:
+        await self.coordinator.async_set_x42_ai(self._device_id, False)
 
 
 class VivosunPortSwitch(CoordinatorEntity[VivosunCoordinator], SwitchEntity):  # type: ignore[misc]

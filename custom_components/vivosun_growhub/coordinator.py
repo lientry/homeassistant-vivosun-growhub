@@ -74,6 +74,19 @@ from .support_capture import (
     summarize_support_capture_payload,
 )
 from .vseed import POINT_LOG_KEYS
+from .x42 import (
+    MISSING,
+    PRODUCTS,
+    TEMPERATURE_PATHS,
+    WRITE_SETTINGS,
+    field_value,
+    is_x42,
+    paired_port,
+    payload,
+    report_paths,
+    reported_connection,
+    reported_int,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -84,6 +97,7 @@ if TYPE_CHECKING:
     from .gardens import GardenInventory
     from .manual_preferences import ManualPreferences, ManualSelection
     from .models import AuthTokens, AwsIdentity, DeviceInfo, MqttRoute
+    from .x42 import Accessory, Path
 
 _LOGGER = logging.getLogger(__name__)
 _ReadResult = TypeVar("_ReadResult")
@@ -348,6 +362,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._manual_fact_provenance: dict[tuple[str, str, str], _ReportedFieldProvenance] = {}
         self._manual_reported_channels: dict[str, set[str]] = {}
         self._manual_fact_recovery: dict[str, _ManualFactRecovery] = {}
+        self._x42_values: dict[str, dict[Path, int | None]] = {}
+        self._x42_provenance: dict[tuple[str, Path], _ReportedFieldProvenance] = {}
+        self._x42_invalidated: dict[tuple[str, Path], _ReportedFieldProvenance] = {}
+        self._x42_pairing: dict[tuple[str, Accessory], str | None] = {}
+        self._x42_identity: dict[str, dict[Path, int | None]] = {}
         self._a22_reported: dict[tuple[str, str], dict[str, object]] = {}
         self._a22_provenance: dict[tuple[str, str, tuple[str, ...]], _ReportedFieldProvenance] = {}
         self._a22_last: dict[tuple[str, str, tuple[str, ...]], _ReportedFieldProvenance] = {}
@@ -624,6 +643,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._manual_fact_provenance.clear()
             self._manual_reported_channels.clear()
             self._manual_fact_recovery.clear()
+            self._x42_values.clear()
+            self._x42_provenance.clear()
+            self._x42_invalidated.clear()
+            self._x42_pairing.clear()
+            self._x42_identity.clear()
             self._invalidate_a22()
             self._a22_reported.clear()
             self._a22_last.clear()
@@ -1238,12 +1262,61 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         return self._confirmed_manual_facts.get((device_id, channel), {}).get("mode")
 
     def x42_ai_active(self, device_id: str) -> bool | None:
-        device = self.get_device(device_id)
-        if (device is None or device.model_token != MODEL_X42 or device.mqtt_route is None
-                or not self.is_mqtt_connected or self._shadow_connection_state(device_id) is False):
+        if not self._x42_current(device_id):
             return None
         mode = self._confirmed_manual_facts.get((device_id, "controller"), {}).get("aiMode")
         return bool(mode) if mode in (0, 1) else None
+
+    def _x42_current(self, device_id: str) -> bool:
+        connected = self._shadow_connection_state(device_id)
+        recovery = self._manual_fact_recovery.get(device_id)
+        return (is_x42(self.get_device(device_id)) and self.is_mqtt_connected
+                and connected is not False
+                and (connected is True or recovery is None or recovery.read_version is not None))
+
+    def x42_paired(self, device_id: str, accessory: Accessory) -> bool:
+        return self._x42_current(device_id) and paired_port(self._x42_values.get(device_id, {}), accessory) is not None
+
+    def x42_has(self, device_id: str, path: Path) -> bool:
+        if not self._x42_current(device_id):
+            return False
+        values = self._x42_values.get(device_id, {})
+        if path[0] in PRODUCTS and paired_port(values, path[0]) is None:
+            return False
+        if path in TEMPERATURE_PATHS and values.get(("tUnit",)) != 0:
+            return False
+        raw = values.get(path)
+        setting = WRITE_SETTINGS.get(path)
+        return raw is not None and (setting is None or setting.decode(raw) is not None)
+
+    def x42_value(self, device_id: str, path: Path) -> int | None:
+        if not self.x42_has(device_id, path):
+            return None
+        return self._x42_values[device_id][path]
+
+    def x42_heater_limits(self, device_id: str) -> tuple[float, float] | None:
+        low = self.x42_value(device_id, ("heat", "minTemp"))
+        high = self.x42_value(device_id, ("heat", "maxTemp"))
+        setting = WRITE_SETTINGS[("heat", "tTemp")]
+        if low is None or high is None or not setting.low <= low <= high <= setting.high:
+            return None
+        return low / setting.scale, high / setting.scale
+
+    async def async_set_x42(self, device_id: str, path: Path, value: float) -> None:
+        setting = WRITE_SETTINGS.get(path)
+        if setting is None or not self.x42_has(device_id, path):
+            raise ServiceValidationError("X42 setting is not currently supported")
+        raw = setting.encode(value)
+        if path == ("heat", "tTemp"):
+            limits = self.x42_heater_limits(device_id)
+            if limits is None or not limits[0] <= value <= limits[1]:
+                raise ServiceValidationError("X42 heater target is outside its reported limits")
+        await self.async_publish_shadow_update(payload(path, raw), device_id=device_id, qos=1)
+
+    async def async_set_x42_ai(self, device_id: str, enabled: bool) -> None:
+        if self.x42_ai_active(device_id) is None or type(enabled) is not bool:
+            raise ServiceValidationError("AI mode is not currently reported")
+        await self.async_publish_shadow_update(payload(("aiMode",), int(enabled)), device_id=device_id, qos=1)
 
     def _accept_manual_fact(
         self, key: tuple[str, str, str], value: int | None, provenance: _ReportedFieldProvenance,
@@ -2025,6 +2098,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         _discard_device_entries(self._confirmed_manual_facts, device_id)
         _discard_device_entries(self._manual_fact_provenance, device_id)
         self._manual_fact_recovery.pop(device_id, None)
+        self._x42_values.pop(device_id, None)
+        self._x42_identity.pop(device_id, None)
+        _discard_device_entries(self._x42_provenance, device_id)
+        _discard_device_entries(self._x42_invalidated, device_id)
+        _discard_device_entries(self._x42_pairing, device_id)
         _discard_device_entries(self._a22_reported, device_id)
         _discard_device_entries(self._a22_last, device_id)
         for fields in (self._has_reported_fields, self._locally_commanded_fields):
@@ -2252,11 +2330,13 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             choice.timeout.cancel()
         self._pending_manual_choices.clear()
         had_ai_state = any(channel == "controller" for _, channel in self._confirmed_manual_facts)
+        had_x42_values = bool(self._x42_values)
+        self._x42_values.clear()
         self._confirmed_manual_facts.clear()
         for receipt in self._already_confirmed_tokens.values():
             receipt.timeout.cancel()
         self._already_confirmed_tokens.clear()
-        if had_pending or had_ai_state:
+        if had_pending or had_ai_state or had_x42_values:
             self._notify_shadow_changed()
         if mqtt_client is not None:
             await mqtt_client.disconnect()
@@ -2316,9 +2396,26 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     device = self.get_device(device_id)
                     if device is None or device.mqtt_route is None:
                         return
-                    parsed_shadow = parse_shadow_document(
-                        document, heater_uses_state_power=device.heater_uses_state_power,
-                    )
+                    reported = extract_shadow_reported(document)
+                    try:
+                        parsed_shadow = parse_shadow_document(
+                            document, heater_uses_state_power=device.heater_uses_state_power,
+                        )
+                    except ShadowParseError:
+                        body = document.get("current", document)
+                        state = body.get("state") if isinstance(body, dict) else None
+                        if not (is_x42(device) and isinstance(state, dict) and state.get("reported") is None
+                                and topic.endswith(("/get/accepted", "/update/documents"))):
+                            raise
+                        parsed_shadow = parse_reported_fragment({})
+                    if is_x42(device) and "connection" in parsed_shadow:
+                        body = document.get("current", document)
+                        version = body.get("version") if isinstance(body, dict) else None
+                        highest = self._shadow_versions.get(device.mqtt_route.thing)
+                        if (reported is None or "connected" not in reported or type(version) is not int
+                                or version < 0 or (highest is not None and version < highest)
+                                or reported_connection(reported["connected"]) is None):
+                            parsed_shadow.pop("connection", None)
                     if topic.endswith("/update/accepted") and await self._accept_delayed_shadow_ack(
                         device_id, device.mqtt_route.thing, document,
                     ):
@@ -2335,7 +2432,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                             self._record_e42ap_reported(device, document, topic)
                         if model == MODEL_E25:
                             self._record_e25_selection(device_id, document, topic)
-                        reported = extract_shadow_reported(document)
+                        if model == MODEL_X42:
+                            self._record_x42_reported(device, document, reported, topic)
                         self._record_reported_spectrum(device_id, document, reported, topic)
                         program_modes = bool(controller_modes(device, "light"))
                         e25_terminals = self.selected_controls(device_id) if model == MODEL_E25 else None
@@ -3090,6 +3188,157 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 ))
         return eligible_modes
 
+    def _record_x42_reported(
+        self, device: DeviceInfo, document: dict[str, object], reported: dict[str, object] | None, topic: str,
+    ) -> None:
+        body = document.get("current", document)
+        route = device.mqtt_route
+        full_read = topic.endswith("/get/accepted")
+        documents = topic.endswith("/update/documents")
+        full = full_read or documents
+        if not isinstance(body, dict) or route is None or (reported is None and not full):
+            return
+        reported = reported or {}
+        device_id = device.device_id
+        version = reported_int(body.get("version"))
+        highest = self._shadow_versions.get(route.thing)
+        if version is None or version < 0 or (highest is not None and version < highest):
+            return
+        recovery = self._manual_fact_recovery.get(device_id)
+        if recovery is not None:
+            if full_read:
+                if recovery.retired_version is not None and version < recovery.retired_version:
+                    return
+            elif ((recovery.retired_version is None and recovery.read_version is None)
+                  or (recovery.retired_version is not None and version <= recovery.retired_version)
+                  or (recovery.read_version is not None and version < recovery.read_version)):
+                return
+        if "connected" in reported and reported_connection(reported["connected"]) is not True:
+            if reported_connection(reported["connected"]) is None:
+                self._shadow_states.setdefault(device_id, {})["connection"] = {"connected": None}
+            self._x42_values.pop(device_id, None)
+            return
+        values = self._x42_values.setdefault(device_id, {})
+        identity = self._x42_identity.setdefault(device_id, {})
+        had_ble = any(path[0] == "ble" for path in identity)
+        metadata = body.get("metadata")
+        metadata = metadata.get("reported") if isinstance(metadata, dict) else None
+        paths = report_paths(reported, (*values, *identity))
+
+        def leaf_timestamp(path: Path) -> int | None:
+            meta = field_value(metadata, path)
+            timestamp = reported_int(meta.get("timestamp")) if isinstance(meta, dict) else None
+            return timestamp if timestamp is not None and timestamp >= 0 else None
+
+        def invalidate(path: Path, timestamp: int | None) -> None:
+            values.pop(path, None)
+            key = (device_id, path)
+            previous = self._x42_invalidated.get(key)
+            if previous is not None and previous.version == version:
+                timestamp = (
+                    max(previous.timestamp, timestamp)
+                    if previous.timestamp is not None and timestamp is not None else None
+                )
+            self._x42_invalidated[key] = _ReportedFieldProvenance(version, timestamp)
+
+        def accept(path: Path) -> None:
+            raw = field_value(reported, path)
+            present = raw is not MISSING
+            if raw is MISSING:
+                if not full or (path not in values and path not in identity):
+                    return
+                raw = None
+            timestamp = leaf_timestamp(path)
+            key = (device_id, path)
+            prior = self._x42_provenance.get(key)
+            incoming = _ReportedFieldProvenance(version, timestamp)
+            boundary = self._x42_invalidated.get(key)
+            if boundary is not None:
+                if not present:
+                    return
+                if boundary.version is not None and version < boundary.version:
+                    return
+                if boundary.timestamp is not None and timestamp is not None and timestamp < boundary.timestamp:
+                    return
+                if full_read and (
+                    boundary.timestamp is None or timestamp is None
+                    or (prior is not None and prior.timestamp is not None and timestamp <= prior.timestamp)
+                ):
+                    return
+            if (documents and (boundary is not None or (values.get(path) is None and reported_int(raw) is not None))
+                    and not _documents_changed_leaf(document, path[0], path[1:], raw, timestamp)):
+                return
+            restore = full_read and path not in values and prior is not None and (
+                prior.version is None or version >= prior.version
+            ) and (prior.timestamp is None or timestamp is None or timestamp >= prior.timestamp)
+            if not restore and not _reported_field_is_fresh(prior, incoming, topic):
+                return
+            value = reported_int(raw)
+            setting = WRITE_SETTINGS.get(path)
+            values[path] = value if setting is None or setting.decode(value) is not None else None
+            if path == ("tUnit",) or path[0] == "ble":
+                identity[path] = values[path]
+            self._x42_provenance[key] = _ReportedFieldProvenance(
+                version, timestamp if timestamp is not None else prior.timestamp if prior else None,
+            )
+            self._x42_invalidated.pop(key, None)
+
+        old_unit = identity.get(("tUnit",), MISSING)
+        accept(("tUnit",))
+        if ("tUnit",) in values and old_unit is not MISSING and old_unit != values[("tUnit",)]:
+            for path in TEMPERATURE_PATHS:
+                invalidate(path, leaf_timestamp(("tUnit",)))
+        previous = {accessory: paired_port(values, accessory) for accessory in PRODUCTS}
+        association_stamps: dict[Accessory, list[int]] = {accessory: [] for accessory in PRODUCTS}
+        for port in {path[1] for path in paths if path[0] == "ble"}:
+            product = ("ble", port, "prod")
+            status = ("ble", port, "stat")
+            old_product, old_status = values.get(product), values.get(status)
+            last_product = identity.get(product, MISSING)
+            last_status = identity.get(status)
+            accept(product)
+            if product in values and (
+                (last_product is not MISSING and last_product != values[product])
+                or (last_product is MISSING and last_status is not None)
+            ):
+                invalidate(status, leaf_timestamp(product))
+            accept(status)
+            if old_product != values.get(product) or old_status != values.get(status):
+                stamps = [
+                    stamp for path in (product, status) if (stamp := leaf_timestamp(path)) is not None
+                ]
+                for accessory, code in PRODUCTS.items():
+                    if (code in (old_product, values.get(product))
+                            or self._x42_pairing.get((device_id, accessory)) == port):
+                        association_stamps[accessory].extend(stamps)
+        for accessory, code in PRODUCTS.items():
+            key = (device_id, accessory)
+            known = key in self._x42_pairing
+            last = self._x42_pairing.get(key)
+            current = paired_port(values, accessory)
+            retired = last is not None and (
+                values.get(("ble", last, "prod"), code) != code
+                or values.get(("ble", last, "stat"), 1) != 1
+                or (full and (
+                    reported_int(field_value(reported, ("ble", last, "prod"))) != code
+                    or reported_int(field_value(reported, ("ble", last, "stat"))) != 1
+                ))
+            )
+            if current is None and previous[accessory] is None and not retired:
+                continue
+            if (known or had_ble) and current != last:
+                for path in paths:
+                    if path[0] == accessory:
+                        invalidate(path, max(association_stamps[accessory], default=None))
+            self._x42_pairing[key] = current
+        for path in paths:
+            if path[0] == "ble" or path == ("tUnit",):
+                continue
+            if path in TEMPERATURE_PATHS and values.get(("tUnit",)) != 0:
+                continue
+            if path[0] not in PRODUCTS or paired_port(values, path[0]) is not None:
+                accept(path)
+
     def _record_x42_authority(
         self, device: DeviceInfo, document: dict[str, object], reported: dict[str, object] | None,
         topic: str, version: int | None,
@@ -3107,20 +3356,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         stamp = raw_stamp if type(raw_stamp) is int and raw_stamp >= 0 else None
         reported = reported or {}
         raw = reported.get("aiMode")
-        disconnected = reported.get("connected") in (False, 0)
+        disconnected = "connected" in reported and reported_connection(reported["connected"]) is not True
         full_read = topic.endswith("/get/accepted")
         explicit = topic.endswith("/update/accepted") and "aiMode" in reported
         if topic.endswith("/update/documents"):
-            previous = document.get("previous")
-            old = extract_shadow_reported(previous) if isinstance(previous, dict) else None
-            old_metadata = previous.get("metadata") if isinstance(previous, dict) else None
-            old_metadata = old_metadata.get("reported") if isinstance(old_metadata, dict) else None
-            old_leaf = old_metadata.get("aiMode") if isinstance(old_metadata, dict) else None
-            old_stamp = old_leaf.get("timestamp") if isinstance(old_leaf, dict) else None
-            explicit = raw != 0 or (old is not None and (
-                "aiMode" not in old or old.get("aiMode") != raw
-                or (type(old_stamp) is int and stamp is not None and stamp > old_stamp)
-            ))
+            explicit = (type(raw) is not int or raw not in (0, 1)
+                        or _documents_changed_leaf(document, "aiMode", (), raw, stamp))
         facts = self._confirmed_manual_facts.setdefault((device_id, "controller"), {})
         key = (device_id, "controller", "aiMode")
         prior = self._manual_fact_provenance.get(key)
@@ -3135,6 +3376,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._manual_fact_provenance[key] = _ReportedFieldProvenance(
                 version, max((t for t in (stamp, prior.timestamp if prior else None) if t is not None), default=None),
             )
+        if disconnected:
+            self._manual_fact_recovery[device_id] = _ManualFactRecovery(version)
         if facts.get("aiMode") == 0:
             return True
         for channel in _CONTROLLER_CHANNELS:
@@ -3204,6 +3447,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if device.device_type != "controller":
             return False
         if device.model_token == MODEL_X42:
+            if recovery is not None and recovery.read_version is None:
+                return True
             ai = self.x42_ai_active(device.device_id)
             if ai is not False:
                 return ai is None

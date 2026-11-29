@@ -84,13 +84,15 @@ _E42_CLIMATE = (
     ClimateSource("probe", "in", ("in", "p"), ("in", "p")),
     ClimateSource("built_in", "out", ("out", "b"), ("out", "b")),
 )
+_E42AP_CLIMATE = (
+    ClimateSource("probe", "in", ("p", "in"), ("p", "in")),
+    ClimateSource("built_in", "out", ("b", "out"), ("b", "out")),
+)
 _CLIMATE_SOURCES: dict[str, tuple[ClimateSource, ...]] = {
     MODEL_E42: _E42_CLIMATE,
     MODEL_E42A: _E42_CLIMATE,
-    MODEL_E42AP: (
-        ClimateSource("probe", "in", ("p", "in"), ("p", "in")),
-        ClimateSource("built_in", "out", ("b", "out"), ("b", "out")),
-    ),
+    MODEL_E42AP: _E42AP_CLIMATE,
+    MODEL_X42: _E42AP_CLIMATE,
     MODEL_THB1: (
         ClimateSource("probe", "p", ("p",), ("p",)),
         ClimateSource("built_in", "b", ("b",), ("b",)),

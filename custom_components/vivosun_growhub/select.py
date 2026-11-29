@@ -28,6 +28,7 @@ from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 from .ports import A22_PORTS
 from .shadow import build_light_mode_payload, build_light_spectrum_payload
 from .vseed import STAGES, command, reported_seed, stage_name
+from .x42 import AI_POLICY, is_x42
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -79,6 +80,8 @@ async def async_setup_entry(
         if device.device_type == "vseed":
             return [VivosunSeedStageSelect(coordinator, device.device_id)]
         result: list[SelectEntity] = []
+        if is_x42(device):
+            result.append(VivosunX42AILevel(coordinator, device.device_id))
         if selected_modes(coordinator, device.device_id, "light"):
             result.append(VivosunLightModeSelect(coordinator, device.device_id))
         if (control_is_selected(coordinator, device.device_id, "light")
@@ -87,6 +90,35 @@ async def async_setup_entry(
         return result
 
     watch_devices(entry, coordinator, async_add_entities, factory, control_platform=async_get_current_platform())
+
+
+class VivosunX42AILevel(CoordinatorEntity[VivosunCoordinator], SelectEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_name = "AI Level"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_ai_level"
+        self._attr_options = list(AI_POLICY)
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.x42_has(self._device_id, ("algo", "target", "policy"))
+
+    @property
+    def current_option(self) -> str | None:
+        raw = self.coordinator.x42_value(self._device_id, ("algo", "target", "policy"))
+        return next((name for name, value in AI_POLICY.items() if value == raw), None)
+
+    async def async_select_option(self, option: str) -> None:
+        if option not in AI_POLICY:
+            raise ServiceValidationError("Unknown X42 AI level")
+        await self.coordinator.async_set_x42(self._device_id, ("algo", "target", "policy"), AI_POLICY[option])
 
 
 class VivosunLightModeSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity):  # type: ignore[misc]
