@@ -498,7 +498,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 return d
         return None
 
-    def selected_controls(self, device_id: str) -> frozenset[str]:
+    def selected_controls(self, device_id: str) -> frozenset[_Channel]:
         """Resolve E25 controls from last ordered reported port selection."""
         from .controls import selected_controls
 
@@ -1510,6 +1510,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 last = provenance.get(key)
                 confirmed = self._shadow_states.get(device_id, {}).get(channel)
                 previous_value = confirmed.get(field) if isinstance(confirmed, dict) else None
+                restoring_e25_output = (
+                    e25_terminals is not None and field == "level" and version is not None
+                    and (not isinstance(confirmed, dict) or field not in confirmed)
+                )
                 pending = self._pending_fields.get(key)
                 reported_change = topic.endswith("/update/accepted") or (
                     topic.endswith("/update/documents")
@@ -1526,7 +1530,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     (version is not None and last.version is not None and version < last.version)
                     or (timestamp is not None and last.timestamp is not None and (
                         timestamp < last.timestamp or (
-                            timestamp == last.timestamp and value != previous_value and not reported_change
+                            timestamp == last.timestamp and value != previous_value
+                            and not (reported_change or restoring_e25_output)
                         )
                     ))
                 )
@@ -1617,20 +1622,27 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # Malformed data keeps the last selection; unknown integers map to no controls.
         if type(selection) is not int:
             return
-        if self._e25_selection.get(device_id) == selection:
+        previous_selection = self._e25_selection.get(device_id)
+        if previous_selection == selection:
             return
+        mode_timestamp_floor = timestamp if previous_selection is not None else None
         previous_terminals = self.selected_controls(device_id)
         self._e25_selection[device_id] = selection
         affected = previous_terminals ^ self.selected_controls(device_id)
         for channel in affected:
             self._shadow_states.get(device_id, {}).pop(channel, None)
             self._confirmed_manual_facts.pop((device_id, channel), None)
+            level_key = (device_id, channel, "level")
+            level = self._reported_fields.get(level_key)
+            if level is not None and version is not None and (level.version is None or version > level.version):
+                self._reported_fields[level_key] = _ReportedFieldProvenance(version, level.timestamp)
             for fact in ("mode", "inPlan"):
                 key = (device_id, channel, fact)
                 last = self._manual_fact_provenance.get(key)
                 self._manual_fact_provenance[key] = _ReportedFieldProvenance(
                     max((v for v in (version, last.version if last else None) if v is not None), default=None),
-                    max((t for t in (timestamp, last.timestamp if last else None) if t is not None), default=None),
+                    max((t for t in (mode_timestamp_floor, last.timestamp if last else None) if t is not None),
+                        default=None),
                 )
         for field_key, pending in tuple(self._pending_fields.items()):
             if field_key[0] == device_id and field_key[1] in affected:

@@ -332,6 +332,7 @@ async def test_duct_reported_operation_is_model_specific_and_read_only(
     reported = {"lv": 0}
     if mode is not None:
         reported["mode"] = mode
+    coordinator._reported_modes[(_DEV_ID, "dFan")] = mode
     coordinator.data = {"shadows": {_DEV_ID: parse_shadow_document({
         "state": {"reported": {"dFan": reported}},
     })}}

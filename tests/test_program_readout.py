@@ -33,7 +33,7 @@ def test_genuine_stored_programs_are_readable_without_guessing_phase() -> None:
         }, "auto": {"tMax": 2800, "hMax": 7800, "lvMin": 30, "lvMax": 100}},
     }
     coordinator = _StubCoordinator()
-    coordinator._reported_modes = {("dev-1", "light"): 1, ("dev-1", "cFan"): 1}
+    coordinator._reported_modes = {("dev-1", "light"): 1, ("dev-1", "cFan"): 1, ("dev-1", "dFan"): 1}
     coordinator.data = {"shadows": {"dev-1": parse_reported_fragment(reported)}}
     light = VivosunLightEntity(cast("object", coordinator), "dev-1")
     circulation = VivosunCirculationFanEntity(cast("object", coordinator), "dev-1")

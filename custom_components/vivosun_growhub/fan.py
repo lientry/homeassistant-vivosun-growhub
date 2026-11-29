@@ -142,23 +142,15 @@ class _VivosunFanBase(CoordinatorEntity[VivosunCoordinator], FanEntity):  # type
             raise ValueError("Cycle selects a saved program without a manual speed")
 
         if requested_preset is not None:
-            if requested_percentage is None:
+            if requested_percentage is None and requested_preset != "manual":
                 await self.async_set_preset_mode(requested_preset)
-            elif requested_preset not in (self.preset_modes or []):
+                return
+            if requested_preset not in (self.preset_modes or []):
                 raise ValueError(f"Unsupported {self._manual_channel} preset: {requested_preset}")
-
-        # These presets select their own speed; a stale manual level would cancel them.
-        if requested_percentage is None and (requested_preset in ("auto", "cycle", "natural_wind")
-                                             or (self._manual_channel == "cFan" and requested_preset == "manual")):
-            return
 
         # A bare ON must not replace an already active cFan breeze with level 1.
         if (self._manual_channel == "cFan" and requested_preset is None
                 and requested_percentage is None and self.preset_mode == "natural_wind"):
-            return
-
-        # A preset-only request with no known numeric speed needs no fallback write.
-        if requested_preset is not None and requested_percentage is None and self.percentage is None:
             return
 
         target = requested_percentage if requested_percentage is not None else self.percentage
@@ -358,8 +350,8 @@ class VivosunDuctFanEntity(_VivosunFanBase):
     @property
     def preset_mode(self) -> str | None:
         """Expose only supported commands as selectable presets."""
-        operation = self._operation_mode
-        return operation if operation in self.preset_modes else None
+        modes = controller_modes(self.coordinator.get_device(self._device_id), "dFan")
+        return mode_name(modes, self._dfan_state().get("mode"))
 
     @property
     def preset_modes(self) -> list[str]:
@@ -368,7 +360,7 @@ class VivosunDuctFanEntity(_VivosunFanBase):
     @property
     def _operation_mode(self) -> str | None:
         modes = controller_modes(self.coordinator.get_device(self._device_id), "dFan")
-        return mode_name(modes, self._dfan_state().get("mode"))
+        return mode_name(modes, self.coordinator.reported_operation_mode(self._device_id, "dFan"))
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:

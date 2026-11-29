@@ -140,6 +140,29 @@ async def test_light_and_circulation_modes_are_mode_only_with_reported_authority
         await coordinator.async_shutdown()
 
 
+@pytest.mark.parametrize(("channel", "selection", "level"), [("cFan", 2, 44), ("dFan", 5, 30)])
+async def test_manual_turn_on_starts_stopped_e25_fan(
+    hass: HomeAssistant, channel: str, selection: int, level: int,
+) -> None:
+    coordinator, mqtt, _ = _setup(hass)
+    thing = "vivosun-VSCTL002-test"
+    coordinator._devices = [replace(coordinator._devices[0], model="VSCTL002", mqtt_route=MqttRoute(thing, "topic/0"))]
+    coordinator._build_topic_maps()
+    fan = (VivosunCirculationFanEntity(coordinator, "light-0") if channel == "cFan"
+           else VivosunDuctFanEntity(coordinator, "light-0"))
+    try:
+        await _receive(coordinator, thing, "get/accepted", {
+            "version": 100, "state": {"reported": {"ctrlTyp": selection, channel: {"mode": 1, "lv": 0}}},
+        })
+        assert not fan.is_on
+        await fan.async_turn_on(preset_mode="manual")
+        assert [payload["state"] for _, payload in mqtt.published] == [
+            {"desired": {channel: {"mode": 0, "manu": {"lv": level}}}},
+        ]
+    finally:
+        await coordinator.async_shutdown()
+
+
 @pytest.mark.parametrize(("model", "auto_code", "cycle_code"), [
     ("VSCTL001", 1, None), ("VSCTL002", 2, 1), ("VSCTLE42A", 2, 1), ("VSCTLE42AP", 2, 1),
     ("VSCTLY18", 1, None), ("VSCTLE42AP2", 1, None),
@@ -173,6 +196,7 @@ async def test_duct_presets_write_and_confirm_distinct_modes(
         if cycle_code is not None:
             sequence.insert(1, ("cycle", cycle_code))
         previous = 0
+        previous_preset = "manual"
         for index, (preset, code) in enumerate(sequence):
             version = 101 + index * 2
             if preset == "auto":
@@ -182,11 +206,13 @@ async def test_duct_presets_write_and_confirm_distinct_modes(
             payload = mqtt.published[-1][1]
             assert payload["state"] == {"desired": {"dFan": {"mode": code}}}
             assert key in coordinator._pending_fields
+            assert duct.extra_state_attributes["operation_mode"] == previous_preset
             await _receive(coordinator, thing, "update/accepted", {
                 "version": version, "clientToken": payload["clientToken"], "state": payload["state"],
             })
             assert key in coordinator._pending_fields
             assert coordinator.reported_operation_mode("light-0", "dFan") == previous
+            assert duct.extra_state_attributes["operation_mode"] == previous_preset
             await _receive(coordinator, thing, "update/accepted", {
                 "version": version + 1, "state": {"reported": {"dFan": {"mode": code}}},
                 "metadata": {"reported": {"dFan": {"mode": {"timestamp": 1010 + index}}}},
@@ -194,7 +220,9 @@ async def test_duct_presets_write_and_confirm_distinct_modes(
             assert key not in coordinator._pending_fields
             assert coordinator.reported_operation_mode("light-0", "dFan") == code
             assert duct.preset_mode == preset
+            assert duct.extra_state_attributes["operation_mode"] == preset
             previous = code
+            previous_preset = preset
         if model == "VSCTL002":
             await _receive(coordinator, thing, "update/accepted", {
                 "version": 107, "state": {"reported": {"ctrlTyp": 4}},
@@ -432,6 +460,7 @@ async def test_e25_remap_retires_mode_and_pending_command(
         await report(103, {"ctrlTyp": away})
         await report(104, {"ctrlTyp": back})
         await report(103, facts, "get/accepted")
+        assert coordinator.reported_operation_mode("light-0", channel) is None
         if channel == "dFan":
             assert VivosunDuctFanEntity(coordinator, "light-0").preset_mode is None
         elif channel == "cFan":
@@ -439,6 +468,59 @@ async def test_e25_remap_retires_mode_and_pending_command(
         await report(104, facts, "get/accepted")
         assert coordinator.reported_operation_mode("light-0", channel) == mode
         assert ("light-0", channel, "mode") not in coordinator._pending_fields
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_e25_first_discovery_accepts_saved_program_with_older_leaf_timestamps(hass: HomeAssistant) -> None:
+    coordinator, mqtt, _ = _setup(hass)
+    publish = mqtt.publish = AsyncMock()
+    thing = "vivosun-VSCTL002-test"
+    coordinator._devices = [replace(coordinator._devices[0], model="VSCTL002", mqtt_route=MqttRoute(thing, "topic/0"))]
+    coordinator._build_topic_maps()
+    mode = VivosunLightModeSelect(coordinator, "light-0")
+    spectrum = VivosunSpectrumSelect(coordinator, "light-0")
+    try:
+        await _receive(coordinator, thing, "get/accepted", {
+            "version": 100,
+            "state": {"reported": {"ctrlTyp": 2, "light": {"mode": 1, "inPlan": 0}}},
+            "metadata": {"reported": {
+                "ctrlTyp": {"timestamp": 1000}, "light": {"mode": {"timestamp": 900}, "inPlan": {"timestamp": 910}},
+            }},
+        })
+        assert mode.current_option == "Cycle"
+        await spectrum.async_select_option("Bloom")
+        assert json.loads(publish.await_args.args[1])["state"] == {"desired": {"light": {"cycle": {"spec": 100}}}}
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_e25_reselected_light_recovers_unchanged_output_from_current_get(hass: HomeAssistant) -> None:
+    coordinator, _, lights = _setup(hass)
+    thing = "vivosun-VSCTL002-test"
+    coordinator._devices = [replace(coordinator._devices[0], model="VSCTL002", mqtt_route=MqttRoute(thing, "topic/0"))]
+    coordinator._build_topic_maps()
+    light = lights[0]
+
+    async def read(version: int, reported: dict[str, object], stamps: dict[str, object]) -> None:
+        await _receive(coordinator, thing, "get/accepted", {
+            "version": version, "state": {"reported": reported}, "metadata": {"reported": stamps},
+        })
+
+    try:
+        latest_level = {"light": {"lv": {"timestamp": 1000}}}
+        await read(100, {"ctrlTyp": 2, "light": {"lv": 50}}, latest_level)
+        assert light.brightness == 128
+        await read(103, {"ctrlTyp": 5}, {})
+        await read(104, {"ctrlTyp": 2}, {})
+        await read(102, {"light": {"lv": 50}}, latest_level)
+        assert light.brightness is None
+        await read(104, {"light": {"lv": 70}}, {"light": {"lv": {"timestamp": 990}}})
+        assert light.brightness is None
+        await read(105, {"light": {"lv": 50}}, latest_level)
+        assert light.brightness == 128
+        await read(106, {"light": {"lv": 70}}, latest_level)
+        assert light.brightness == 128
     finally:
         await coordinator.async_shutdown()
 
