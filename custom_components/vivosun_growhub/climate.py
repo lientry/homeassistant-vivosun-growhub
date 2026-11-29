@@ -110,12 +110,9 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
         """Return the current HVAC action."""
         if self.hvac_mode == HVACMode.OFF:
             return HVACAction.OFF
-        heat = self._heat_state()
         if self._uses_state_power():
-            # ``state`` is power on these heaters, so it cannot tell heating from idle,
-            # and no field has been confirmed for that yet (see #69).
             return None
-        state = heat.get("state")
+        state = self._heat_state().get("state")
         if isinstance(state, int) and state == 1:
             return HVACAction.HEATING
         return HVACAction.IDLE
@@ -208,7 +205,9 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
         return shadow_slice(self.coordinator, self._device_id, "heat")
 
     def _uses_state_power(self) -> bool:
-        return self._heat_state().get("state_power") is True
+        device = self.coordinator.get_device(self._device_id)
+        return device is not None and device.heater_uses_state_power
+
 
 class VivosunAirConditionerClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateEntity):  # type: ignore[misc]
     """AeroLush C08 cooling controls. Other functions need device verification."""

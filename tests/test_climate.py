@@ -27,9 +27,7 @@ from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, Runt
 from custom_components.vivosun_growhub.shadow import (
     build_heat_mode_payload,
     build_heat_on_payload,
-    build_heat_state_payload,
     build_heat_target_payload,
-    build_heat_ttemp_payload,
     parse_shadow_document,
 )
 
@@ -45,13 +43,13 @@ _DEV_ID = "heater-1"
 
 
 class _StubCoordinator(DiscoveryCoordinatorStub):
-    def __init__(self) -> None:
+    def __init__(self, model: str = "VSHEATW70") -> None:
         self.data: dict[str, object] = {}
         self._device = DeviceInfo(
             device_id=_DEV_ID,
-            model='VSHEATW70',
-            mqtt_route=MqttRoute("vivosun-VSHEATW70-acc-heater-1", "prefix/heater"),
-            name="AeroFlux W70",
+            model=model,
+            mqtt_route=MqttRoute(f"vivosun-{model}-acc-heater-1", "prefix/heater"),
+            name=f"AeroFlux {model}",
             online=True,
             scene_id=66078,
             device_type="heater",
@@ -425,12 +423,13 @@ _W72_REPORTED_HEAT: dict[str, object] = {
 
 
 def _w72_coordinator(**heat_overrides: object) -> _StubCoordinator:
-    coordinator = _StubCoordinator()
-    parsed = parse_shadow_document({"state": {"reported": {"connected": True, "heat": dict(_W72_REPORTED_HEAT)}}})
-    heat = dict(parsed["heat"])
-    heat.update(heat_overrides)
+    coordinator = _StubCoordinator("VSHTW72")
+    parsed = parse_shadow_document(
+        {"state": {"reported": {"connected": True, "heat": {**_W72_REPORTED_HEAT, **heat_overrides}}}},
+        heater_uses_state_power=True,
+    )
     coordinator.data = {
-        "shadows": {_DEV_ID: {"heat": heat, "connection": {"connected": True}}},
+        "shadows": {_DEV_ID: parsed},
         "sensors": {_DEV_ID: {"pTemp": 1648}},
     }
     return coordinator
@@ -456,19 +455,19 @@ async def test_state_power_heater_publishes_state_and_ttemp() -> None:
 
     await entity.async_set_hvac_mode(HVACMode.HEAT)
     coordinator.async_publish_shadow_update.assert_awaited_once_with(
-        build_heat_state_payload(True), device_id=_DEV_ID
+        {"state": {"desired": {"heat": {"state": 1}}}}, device_id=_DEV_ID
     )
 
     coordinator.async_publish_shadow_update.reset_mock()
     await entity.async_turn_off()
     coordinator.async_publish_shadow_update.assert_awaited_once_with(
-        build_heat_state_payload(False), device_id=_DEV_ID
+        {"state": {"desired": {"heat": {"state": 0}}}}, device_id=_DEV_ID
     )
 
     coordinator.async_publish_shadow_update.reset_mock()
     await entity.async_set_temperature(temperature=14.44)
     coordinator.async_publish_shadow_update.assert_awaited_once_with(
-        build_heat_ttemp_payload(1444), device_id=_DEV_ID
+        {"state": {"desired": {"heat": {"tTemp": 1444}}}}, device_id=_DEV_ID
     )
 
 

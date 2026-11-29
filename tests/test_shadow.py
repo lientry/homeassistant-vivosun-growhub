@@ -430,15 +430,20 @@ def test_parse_heat_state_ttemp_schema_from_standalone_aeroflux() -> None:
             }
         }
     }
-    parsed = parse_shadow_document(document)
-    assert parsed["heat"] == {"mode": 0, "state": 1, "target_temp": 1670, "state_power": True}
+    parsed = parse_shadow_document(document, heater_uses_state_power=True)
+    assert parsed["heat"] == {"mode": 0, "state": 1, "target_temp": 1670}
+    assert parse_shadow_document(document)["heat"] == {"mode": 0, "state": 1}
 
 
 def test_parse_heat_ttemp_partial_updates_stay_sparse() -> None:
-    target_only = parse_shadow_delta_payload({"state": {"heat": {"tTemp": 1440}}})
-    assert target_only["heat"] == {"target_temp": 1440, "state_power": True}
+    target_only = parse_shadow_delta_payload(
+        {"state": {"heat": {"tTemp": 1440, "targetTemp": None}}}, heater_uses_state_power=True,
+    )
+    assert target_only["heat"] == {"target_temp": 1440}
 
-    power_only = parse_shadow_delta_payload({"state": {"heat": {"state": 0}}})
+    power_only = parse_shadow_delta_payload(
+        {"state": {"heat": {"state": 0, "targetTemp": None}}}, heater_uses_state_power=True,
+    )
     assert power_only["heat"] == {"state": 0}
 
     legacy = parse_reported_fragment({"heat": {"targetTemp": 2350}})
