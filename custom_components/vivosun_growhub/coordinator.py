@@ -2990,10 +2990,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if device.device_id not in self._e25_selection:
                 return True
         else:
-            facts = tuple(report for report in facts if report)
+            facts = tuple(report for report in facts if any(value is not None for value in report.values()))
             if not facts:
-                return any(read is not None and read.read_token is not None for read in (recovery, boundary))
-        return any("mode" not in report or "inPlan" not in report for report in facts)
+                return True
+        return any(report.get("mode") is None or report.get("inPlan") is None for report in facts)
 
     def _shadow_connection_state(self, device_id: str) -> bool | None:
         device_shadow = self._shadow_states.get(device_id)

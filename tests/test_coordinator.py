@@ -1977,11 +1977,16 @@ async def test_desired_documents_do_not_recover_manual_authority(
         await coordinator.async_shutdown()
 
 
-@pytest.mark.parametrize(("model", "reacquire"), [
-    ("VSCTL001", False), ("VSCTL002", False), ("VSCTL002", True),
+@pytest.mark.parametrize(("model", "reacquire", "first_report"), [
+    ("VSCTL001", False, None),
+    ("VSCTL001", False, {}),
+    ("VSCTL001", True, {"cFan": {"mode": -6666, "inPlan": -6666}}),
+    ("VSCTL002", False, None),
+    ("VSCTL002", True, None),
 ])
 async def test_manual_recovery_retries_despite_healthy_telemetry(
     hass: HomeAssistant, monkeypatch: MonkeyPatch, model: str, reacquire: bool,
+    first_report: dict[str, object] | None,
 ) -> None:
     api = _GardenApiStub()
     original = api.devices[1] = replace(api.devices[1], model=model)
@@ -2004,7 +2009,8 @@ async def test_manual_recovery_retries_despite_healthy_telemetry(
             api.devices[1] = original
             api.gardens = inventory
             await coordinator.async_refresh_inventory(force=True)
-            assert not coordinator.selected_controls("device-1")
+            if model == "VSCTL002":
+                assert not coordinator.selected_controls("device-1")
         else:
             await coordinator._connect_mqtt()
         mqtt = _MqttStub.instances[-1]
@@ -2019,6 +2025,11 @@ async def test_manual_recovery_retries_despite_healthy_telemetry(
 
         initial = requests()
         assert len(initial) == 1
+        if first_report is not None:
+            await mqtt.emit(accepted, json.dumps({
+                "version": 10, "clientToken": initial[0], "state": {"reported": first_report},
+            }).encode())
+        assert not coordinator.manual_restore_allowed("device-1", "cFan")
         await coordinator._async_refresh_stale_shadow_states()
         assert requests() == initial
         coordinator._last_shadow_refresh_request_at["device-1"] -= timedelta(seconds=31)
@@ -2029,7 +2040,7 @@ async def test_manual_recovery_retries_despite_healthy_telemetry(
         }).encode())
         assert not coordinator.manual_restore_allowed("device-1", "cFan")
         await mqtt.emit(accepted, json.dumps({
-            "version": 10, "clientToken": requests()[-1],
+            "version": 11, "clientToken": requests()[-1],
             "state": {"reported": {"ctrlTyp": 4, "cFan": {"mode": 0}}},
         }).encode())
         assert not coordinator.manual_restore_allowed("device-1", "cFan")
@@ -2037,7 +2048,7 @@ async def test_manual_recovery_retries_despite_healthy_telemetry(
         await coordinator._async_refresh_stale_shadow_states()
         assert len(requests()) == 3
         await mqtt.emit(accepted, json.dumps({
-            "version": 10, "clientToken": requests()[-1],
+            "version": 11, "clientToken": requests()[-1],
             "state": {"reported": {"cFan": {"inPlan": 0}}},
         }).encode())
         assert coordinator.manual_restore_allowed("device-1", "cFan")
