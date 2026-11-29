@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import EntityPlatform
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.vivosun_growhub.const import DOMAIN
+from custom_components.vivosun_growhub.const import DOMAIN, OPTION_SPECTRUM_CONTROLLERS
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.fan import (
     VivosunCirculationFanEntity,
@@ -30,6 +30,8 @@ from custom_components.vivosun_growhub.gardens import GardenInventory
 from custom_components.vivosun_growhub.light import VivosunLightEntity
 from custom_components.vivosun_growhub.light import async_setup_entry as setup_light
 from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
+from custom_components.vivosun_growhub.select import VivosunLightModeSelect, VivosunSpectrumSelect
+from custom_components.vivosun_growhub.select import async_setup_entry as setup_select
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -124,6 +126,128 @@ async def test_reported_e25_selection_enables_exact_terminals(
     await _report(coordinator, selection)
     assert {channel for channel in ("light", "cFan", "dFan")
             if coordinator.supports_control(DEVICE.device_id, channel)} == expected
+
+
+async def test_e25_program_select_lifecycle_and_deselected_commands(hass: HomeAssistant) -> None:
+    coordinator = _coordinator(hass)
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="E25", data={}, options={OPTION_SPECTRUM_CONTROLLERS: [DEVICE.device_id]},
+    )
+    entry.add_to_hass(hass)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry.entry_id, coordinator)
+    platform = EntityPlatform(
+        hass=hass, logger=logging.getLogger(__name__), domain="select", platform_name=DOMAIN,
+        platform=None, scan_interval=timedelta(minutes=5), entity_namespace=None,
+    )
+    platform.config_entry = entry
+    registry = er.async_get(hass)
+    uid = "vivosun_growhub_e25-one_light_mode"
+    fan = VivosunCirculationFanEntity(coordinator, DEVICE.device_id)
+
+    def add_selects(entities: list[object]) -> None:
+        hass.async_create_task(platform.async_add_entities(cast("list", entities)))
+
+    try:
+        with patch("custom_components.vivosun_growhub.select.async_get_current_platform", return_value=platform):
+            await setup_select(hass, entry, add_selects)
+        await hass.async_block_till_done()
+        assert not platform.entities
+        await _report(coordinator, 4)
+        await hass.async_block_till_done()
+        assert not platform.entities
+        assert fan.preset_modes == ["manual", "cycle", "natural_wind"]
+        await fan.async_set_preset_mode("cycle")
+        coordinator.async_publish_shadow_update.assert_awaited_once_with(
+            {"state": {"desired": {"cFan": {"mode": 1}}}}, device_id=DEVICE.device_id,
+        )
+        coordinator.async_publish_shadow_update.reset_mock()
+        await _report(coordinator, 2, version=2, timestamp=200, desired=True)
+        await hass.async_block_till_done()
+        assert not platform.entities
+        await coordinator._handle_mqtt_publish(
+            TOPIC + "get/accepted",
+            json.dumps({
+                "version": 3,
+                "state": {"reported": {"ctrlTyp": 2, "light": {"mode": 0, "inPlan": 0, "spec": 50}}},
+                "metadata": {"reported": {"ctrlTyp": {"timestamp": 300}}},
+            }).encode(), 0,
+        )
+        await hass.async_block_till_done()
+        entity_id = registry.async_get_entity_id("select", DOMAIN, uid)
+        spectrum_id = registry.async_get_entity_id("select", DOMAIN, "vivosun_growhub_e25-one_spectrum")
+        assert entity_id in platform.entities
+        assert spectrum_id in platform.entities
+        select = platform.entities[entity_id]
+        spectrum = platform.entities[spectrum_id]
+        assert isinstance(select, VivosunLightModeSelect)
+        assert isinstance(spectrum, VivosunSpectrumSelect) and spectrum.available
+        assert select.options == ["Manual", "Cycle"]
+        assert spectrum.current_option == "Vegetative"
+        registry.async_update_entity(entity_id, name="My Light Mode")
+        await select.async_select_option("Cycle")
+        coordinator.async_publish_shadow_update.assert_awaited_once_with(
+            {"state": {"desired": {"light": {"mode": 1}}}}, device_id=DEVICE.device_id,
+        )
+        coordinator.async_publish_shadow_update.reset_mock()
+        await spectrum.async_select_option("Bloom")
+        coordinator.async_publish_shadow_update.assert_awaited_once_with(
+            {"state": {"desired": {"light": {"manu": {"spec": 100}}}}}, device_id=DEVICE.device_id, qos=1,
+        )
+        coordinator.async_publish_shadow_update.reset_mock()
+
+        await _report(coordinator, 5, version=4, timestamp=400)
+        await hass.async_block_till_done()
+        assert not platform.entities
+        assert not select.available and not fan.available
+        assert not spectrum.available
+        assert "cycle" not in fan.preset_modes
+        assert registry.async_get(entity_id).name == "My Light Mode"
+        with pytest.raises(ServiceValidationError):
+            await select.async_select_option("Cycle")
+        with pytest.raises(ServiceValidationError):
+            await fan.async_set_preset_mode("cycle")
+        with pytest.raises(HomeAssistantError, match="Spectrum controller is unavailable"):
+            await spectrum.async_select_option("Bloom")
+        coordinator.async_publish_shadow_update.assert_not_awaited()
+
+        await _report(coordinator, 2, version=3, timestamp=300)
+        await hass.async_block_till_done()
+        assert not platform.entities
+        await _report(coordinator, 2, version=5, timestamp=500)
+        await hass.async_block_till_done()
+        assert platform.entities[entity_id] is not select
+        assert isinstance(platform.entities[spectrum_id], VivosunSpectrumSelect)
+        assert platform.entities[spectrum_id] is not spectrum
+        assert registry.async_get(entity_id).name == "My Light Mode"
+        restored = platform.entities[spectrum_id]
+        assert restored.available and restored.current_option == "Vegetative"
+        with pytest.raises(ServiceValidationError, match="manual mode"):
+            await restored.async_select_option("Bloom")
+        await coordinator._handle_mqtt_publish(
+            TOPIC + "update/accepted",
+            b'{"version":4,"state":{"reported":{"light":{"mode":0,"inPlan":0}}}}', 0,
+        )
+        with pytest.raises(ServiceValidationError, match="manual mode"):
+            await restored.async_select_option("Bloom")
+        await coordinator._handle_mqtt_publish(
+            TOPIC + "get/accepted",
+            b'{"version":6,"state":{"reported":{"light":{"mode":0,"inPlan":0}}},'
+            b'"metadata":{"reported":{"light":{"mode":{"timestamp":300},"inPlan":{"timestamp":300}}}}}', 0,
+        )
+        with pytest.raises(ServiceValidationError, match="manual mode"):
+            await restored.async_select_option("Bloom")
+        coordinator.async_publish_shadow_update.assert_not_awaited()
+        await coordinator._handle_mqtt_publish(
+            TOPIC + "update/accepted",
+            b'{"version":7,"state":{"reported":{"light":{"mode":0,"inPlan":false}}}}', 0,
+        )
+        await restored.async_select_option("Bloom")
+        coordinator.async_publish_shadow_update.assert_awaited_once_with(
+            {"state": {"desired": {"light": {"manu": {"spec": 100}}}}}, device_id=DEVICE.device_id, qos=1,
+        )
+    finally:
+        await entry._async_process_on_unload(hass)
+        await platform.async_reset()
 
 
 async def test_sparse_desired_stale_and_invalid_e25_reports(hass: HomeAssistant) -> None:

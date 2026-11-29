@@ -12,7 +12,6 @@ from .const import (
     H09_MODE_AUTO,
     H09_MODE_MANUAL,
     LIGHT_MIN_BRIGHTNESS,
-    MODE_AUTO,
     SENSOR_UNAVAILABLE_SENTINEL,
     SHADOW_KEY_AIRCON,
     SHADOW_KEY_AUTO,
@@ -453,19 +452,13 @@ def build_light_mode_payload(mode: int) -> dict[str, object]:
     return _build_desired_payload(SHADOW_KEY_LIGHT, {SHADOW_KEY_MODE: mode})
 
 
-def build_light_spectrum_payload(spectrum: int) -> dict[str, object]:
-    """Build desired light spectrum payload for `desired.light.manu.spec`."""
-    return _build_desired_payload(SHADOW_KEY_LIGHT, {SHADOW_KEY_MANU: {"spec": spectrum}})
+def build_light_spectrum_payload(spectrum: int, *, cycle: bool = False) -> dict[str, object]:
+    return _build_desired_payload(SHADOW_KEY_LIGHT, {"cycle" if cycle else SHADOW_KEY_MANU: {"spec": spectrum}})
 
 
 def build_cfan_oscillate_payload(enabled: bool) -> dict[str, object]:
     """Build desired oscillation payload for `desired.cFan.osc`."""
     return _build_desired_payload(SHADOW_KEY_CIRCULATOR_FAN, {SHADOW_KEY_OSC: int(enabled)})
-
-
-def build_dfan_auto_mode_payload(enabled: bool, *, auto_mode: int = MODE_AUTO) -> dict[str, object]:
-    """Build desired dFan mode payload with the device's Auto value."""
-    return _build_desired_payload(SHADOW_KEY_DUCT_FAN, {SHADOW_KEY_MODE: auto_mode if enabled else 0})
 
 
 def build_dfan_auto_threshold_payload(field: str, value: int | None) -> dict[str, object]:

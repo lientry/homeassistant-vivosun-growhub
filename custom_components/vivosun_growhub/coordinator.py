@@ -30,9 +30,7 @@ from .const import (
     CFAN_LEVEL_MAP,
     DFAN_LEVEL_MAP,
     DOMAIN,
-    E42A_DFAN_AUTO_MODE,
-    MODE_AUTO,
-    MODE_CYCLE,
+    MODE_MANUAL,
     SENSOR_UNAVAILABLE_SENTINEL,
     TOPIC_CHANNEL_APP,
     TOPIC_SHADOW_GET,
@@ -43,6 +41,7 @@ from .const import (
     TOPIC_SHADOW_UPDATE_DOCUMENTS,
     TOPIC_SHADOW_UPDATE_REJECTED,
 )
+from .controls import controller_modes
 from .devices import MODEL_E25, MODEL_E42AP, MODEL_THB1, S04_LIGHT_MAX, S04_REPORTED_KEYS, normalize_climate
 from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunResponseError
 from .garden_topology import GardenTopology, garden_membership
@@ -675,11 +674,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 raw_level = manual.get("lv") if isinstance(manual, dict) else None
                 if isinstance(part, dict):
                     raw_mode = part.get("mode")
-                    e42a = target_device.model_token == "VSCTLE42A"
-                    auto_mode = E42A_DFAN_AUTO_MODE if e42a else MODE_AUTO
-                    supported = (raw_mode in (0, auto_mode) or (e42a and raw_mode == MODE_CYCLE)
-                                 if channel == "dFan" else e42a and raw_mode in (0, MODE_CYCLE))
-                    if type(raw_mode) is int and supported:
+                    if type(raw_mode) is int and raw_mode in controller_modes(target_device, channel).values():
                         requested.append(((target_device.device_id, channel, "mode"), raw_mode))
                 valid_levels = (
                     range(101) if channel == "light"
@@ -1227,8 +1222,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     def manual_restore_allowed(self, device_id: str, channel: str) -> bool:
         """Require actual, fresh per-component Manual and no-plan reports."""
+        return self.reported_unplanned_mode(device_id, channel) == MODE_MANUAL
+
+    def reported_unplanned_mode(self, device_id: str, channel: str) -> int | None:
         facts = self._confirmed_manual_facts.get((device_id, channel), {})
-        return facts.get("mode") == 0 and facts.get("inPlan") == 0
+        return facts.get("mode") if facts.get("inPlan") == 0 else None
 
     def reported_operation_mode(self, device_id: str, channel: str) -> int | None:
         """Return a genuine reported mode, excluding desired-only startup fallback."""
@@ -1457,7 +1455,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     def _reconcile_reported_fields(
         self, device_id: str, document: dict[str, object], parsed: ShadowV1State, topic: str,
-        *, e42a: bool, eligible_modes: set[_Channel],
+        *, program_modes: bool, eligible_modes: set[_Channel], e25_terminals: frozenset[str] | None,
     ) -> None:
         """One readback/freshness path for supported controller fields."""
         body = document.get("current", document)
@@ -1467,6 +1465,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         version = raw_version if type(raw_version) is int and raw_version >= 0 else None
         reported = extract_shadow_reported(document)
         for channel in _CONTROLLER_CHANNELS:
+            if e25_terminals is not None and channel not in e25_terminals:
+                cast("dict[str, object]", parsed).pop(channel, None)
+                continue
             component = reported.get(channel) if isinstance(reported, dict) else None
             if not isinstance(component, dict):
                 # Legacy desired-only startup values remain visible until
@@ -1492,11 +1493,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 and version < light_provenance.version
             ):
                 for raw_field in tuple(projected):
-                    if raw_field != "cycle" and not (e42a and raw_field == "mode"):
+                    if raw_field != "cycle" and not (program_modes and raw_field == "mode"):
                         cast("dict[str, object]", projected).pop(raw_field)
             fields: tuple[_Field, ...] = (
                 ("level", "mode", "manual_level") if channel == "dFan"
-                else ("level", "mode") if e42a else ("level",)
+                else ("level", "mode") if program_modes else ("level",)
             )
             for field in fields:
                 if field not in projected:
@@ -1504,7 +1505,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 key = (device_id, channel, field)
                 value = projected[field]
                 timestamp = _reported_field_timestamp(body, channel, field)
-                last = self._reported_fields.get(key)
+                program_mode = field == "mode" and (e25_terminals is not None or (program_modes and channel != "dFan"))
+                provenance = self._manual_fact_provenance if program_mode else self._reported_fields
+                last = provenance.get(key)
                 confirmed = self._shadow_states.get(device_id, {}).get(channel)
                 previous_value = confirmed.get(field) if isinstance(confirmed, dict) else None
                 pending = self._pending_fields.get(key)
@@ -1527,7 +1530,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         )
                     ))
                 )
-                program_mode = e42a and channel != "dFan" and field == "mode"
                 unconfirmed = pending is not None and not (settles or (reported_change and fresh_for_pending))
                 rejected = channel not in eligible_modes or unconfirmed if program_mode else ambiguous_get or stale
                 if rejected:
@@ -1615,15 +1617,36 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # Malformed data keeps the last selection; unknown integers map to no controls.
         if type(selection) is not int:
             return
-        changed = self._e25_selection.get(device_id) != selection
+        if self._e25_selection.get(device_id) == selection:
+            return
+        previous_terminals = self.selected_controls(device_id)
         self._e25_selection[device_id] = selection
-        if changed:
-            for callback, cameras_only in tuple(self._device_listeners):
-                if not cameras_only:
-                    try:
-                        callback(self.devices)
-                    except Exception:
-                        self._logger.exception("E25 control discovery callback failed")
+        affected = previous_terminals ^ self.selected_controls(device_id)
+        for channel in affected:
+            self._shadow_states.get(device_id, {}).pop(channel, None)
+            self._confirmed_manual_facts.pop((device_id, channel), None)
+            for fact in ("mode", "inPlan"):
+                key = (device_id, channel, fact)
+                last = self._manual_fact_provenance.get(key)
+                self._manual_fact_provenance[key] = _ReportedFieldProvenance(
+                    max((v for v in (version, last.version if last else None) if v is not None), default=None),
+                    max((t for t in (timestamp, last.timestamp if last else None) if t is not None), default=None),
+                )
+        for field_key, pending in tuple(self._pending_fields.items()):
+            if field_key[0] == device_id and field_key[1] in affected:
+                self._clear_pending_field(field_key, pending.token, notify=False)
+        for token, choice in tuple(self._pending_manual_choices.items()):
+            if choice.device_id == device_id and choice.channel in affected:
+                self._discard_manual_choice(token, device_id)
+        for token, receipt in tuple(self._already_confirmed_tokens.items()):
+            if receipt.device_id == device_id and receipt.channel in affected:
+                self._forget_confirmed_receipt(device_id, token)
+        for callback, cameras_only in tuple(self._device_listeners):
+            if not cameras_only:
+                try:
+                    callback(self.devices)
+                except Exception:
+                    self._logger.exception("E25 control discovery callback failed")
 
     def _resolve_device(self, device_id: str | None) -> DeviceInfo:
         """Resolve a device_id to DeviceInfo, defaulting to primary."""
@@ -2283,12 +2306,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                             self._record_e25_selection(device_id, document, topic)
                         reported = extract_shadow_reported(document)
                         self._record_reported_spectrum(device_id, document, reported, topic)
-                        e42a = model == "VSCTLE42A"
+                        program_modes = bool(controller_modes(device, "light"))
+                        e25_terminals = self.selected_controls(device_id) if model == MODEL_E25 else None
                         eligible_modes = self._record_reported_manual_facts(
-                            device, document, reported, topic, e42a=e42a,
+                            device, document, reported, topic, program_modes=program_modes, e25_terminals=e25_terminals,
                         )
                         self._reconcile_reported_fields(
-                            device_id, document, parsed_shadow, topic, e42a=e42a, eligible_modes=eligible_modes,
+                            device_id, document, parsed_shadow, topic,
+                            program_modes=program_modes, eligible_modes=eligible_modes, e25_terminals=e25_terminals,
                         )
                         if topic.endswith("/update/accepted"):
                             self._accept_pending_fields(device_id, document)
@@ -2948,7 +2973,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     def _record_reported_manual_facts(
         self, device: DeviceInfo, document: dict[str, object], reported: dict[str, object] | None, topic: str,
-        *, e42a: bool,
+        *, program_modes: bool, e25_terminals: frozenset[str] | None,
     ) -> set[_Channel]:
         """Keep confirmed per-component manual/plan facts apart from desired fallback."""
         current = document.get("current", document)
@@ -2984,6 +3009,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         metadata = metadata.get("reported") if isinstance(metadata, dict) else None
         eligible_modes: set[_Channel] = set()
         for channel in _CONTROLLER_CHANNELS:
+            if e25_terminals is not None and channel not in e25_terminals:
+                continue
             component = reported.get(channel)
             if not isinstance(component, dict):
                 continue
@@ -3006,12 +3033,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 ):
                     continue
                 if not _reported_field_is_fresh(previous, incoming, topic) and not (
-                    current_read and facts.get(field) is None and previous is not None
+                    facts.get(field) is None and previous is not None
+                    and (current_read or (e25_terminals is not None and version is not None
+                                         and version == previous.version))
                     and (previous.version is None or (version is not None and version >= previous.version))
                     and (previous.timestamp is None or timestamp is None or timestamp >= previous.timestamp)
                 ):
                     continue
-                if field == "mode" and e42a and channel != "dFan":
+                if field == "mode" and (e25_terminals is not None or (program_modes and channel != "dFan")):
                     eligible_modes.add(channel)
                     continue
                 if field == "inPlan" and isinstance(raw_value, bool):

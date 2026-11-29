@@ -7,6 +7,7 @@ import json
 import logging
 from datetime import time, timedelta
 from typing import TYPE_CHECKING, ClassVar, cast
+from unittest.mock import MagicMock
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -163,7 +164,10 @@ async def test_unsupported_unknown_and_disconnected_commands_fail_closed(hass: H
         await coordinator.async_shutdown()
 
 
-async def test_native_platforms_include_all_ports_without_vgrow_controls(hass: HomeAssistant) -> None:
+async def test_native_platforms_include_all_ports_without_vgrow_controls(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.select.async_get_current_platform", MagicMock)
     coordinator, _ = _setup(hass)
     entry = MockConfigEntry(domain=DOMAIN, title="a22", data={})
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry.entry_id, coordinator)
@@ -184,7 +188,10 @@ async def test_native_platforms_include_all_ports_without_vgrow_controls(hass: H
         await coordinator.async_shutdown()
 
 
-async def test_a22_platforms_follow_later_discovery_without_a10_leakage(hass: HomeAssistant) -> None:
+async def test_a22_platforms_follow_later_discovery_without_a10_leakage(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.select.async_get_current_platform", MagicMock)
     coordinator, _ = _setup(hass)
     devices = coordinator.devices
     coordinator._devices = []
