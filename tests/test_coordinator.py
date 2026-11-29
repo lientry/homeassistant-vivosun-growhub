@@ -1908,26 +1908,37 @@ async def test_coordinator_mqtt_callbacks_update_shadow_and_sensor_state(
 
 
 @pytest.mark.parametrize(
-    ("model", "report", "target", "action", "off_payload", "target_payload"),
+    ("model", "report", "target", "action", "on_payload", "target_payload", "off_payload"),
     [
         (
             "vshtw72",
             b'{"state":{"reported":{"connected":true,"heat":{"state":1}}}}',
             None,
             None,
-            b'{"state":{"desired":{"heat":{"state":0}}}}',
+            b'{"state":{"desired":{"heat":{"state":1}}}}',
             b'{"state":{"desired":{"heat":{"tTemp":1900}}}}',
+            b'{"state":{"desired":{"heat":{"state":0}}}}',
         ),
         (
             "VSHTW70",
+            b'{"state":{"reported":{"connected":true,"heat":{"mode":0,"state":1,"tTemp":2327}}}}',
+            23.27,
+            None,
+            b'{"state":{"desired":{"heat":{"state":1}}}}',
+            b'{"state":{"desired":{"heat":{"tTemp":1900}}}}',
+            b'{"state":{"desired":{"heat":{"state":0}}}}',
+        ),
+        (
+            "VSHTLEGACY1",
             b'{"state":{"reported":{"connected":true,"heat":{"on":1,"state":1,"targetTemp":1900,"tTemp":null}}}}',
             19.0,
             HVACAction.HEATING,
-            b'{"state":{"desired":{"heat":{"on":0}}}}',
+            b'{"state":{"desired":{"heat":{"on":1}}}}',
             b'{"state":{"desired":{"heat":{"targetTemp":1900}}}}',
+            b'{"state":{"desired":{"heat":{"on":0}}}}',
         ),
     ],
-    ids=["w72-initial-sparse", "legacy-mixed-null"],
+    ids=["w72-initial-sparse", "w70-paired-report", "legacy-mixed-null"],
 )
 async def test_heater_mqtt_protocol_is_selected_by_model(
     hass: HomeAssistant,
@@ -1936,8 +1947,9 @@ async def test_heater_mqtt_protocol_is_selected_by_model(
     report: bytes,
     target: float | None,
     action: HVACAction | None,
-    off_payload: bytes,
+    on_payload: bytes,
     target_payload: bytes,
+    off_payload: bytes,
 ) -> None:
     api = _ApiStub()
     api.devices = [replace(
@@ -1969,11 +1981,13 @@ async def test_heater_mqtt_protocol_is_selected_by_model(
         assert heater.hvac_action == action
 
         initial_count = len(mqtt.published)
-        await heater.async_turn_off()
+        await heater.async_turn_on()
         await heater.async_set_temperature(temperature=19)
+        await heater.async_turn_off()
         assert mqtt.published[initial_count:] == [
-            ("$aws/things/heater-thing/shadow/update", off_payload, 0, False),
+            ("$aws/things/heater-thing/shadow/update", on_payload, 0, False),
             ("$aws/things/heater-thing/shadow/update", target_payload, 0, False),
+            ("$aws/things/heater-thing/shadow/update", off_payload, 0, False),
         ]
     finally:
         await coordinator.async_shutdown()
