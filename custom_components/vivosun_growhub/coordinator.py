@@ -158,9 +158,7 @@ class _ShadowRouteBoundary:
         if highest is not None and (self.retired_version is None or highest > self.retired_version):
             self.retired_version = highest
         self.read_version = None
-        if self.read_token is not None:
-            self.retired_tokens.add(self.read_token)
-            self.read_token = None
+        self.read_token = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -821,7 +819,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         metadata = document.get("metadata")
         desired_meta = metadata.get("desired") if isinstance(metadata, dict) else None
         for key, pending in tuple(self._a22_pending.items()):
-            if key[0] != device_id or pending.token != token:
+            if (key[0] != device_id or pending.token != token
+                    or (pending.accepted_version is not None and version < pending.accepted_version)):
                 continue
             part = desired.get(key[1]) if isinstance(desired, dict) else None
             meta = desired_meta.get(key[1]) if isinstance(desired_meta, dict) else None
@@ -1177,7 +1176,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     self._a22_provenance.pop(key, None)
                 reported_change = topic.endswith("/update/accepted") or (
                     topic.endswith("/update/documents")
-                    and _a22_documents_changed_leaf(document, port, path, leaf, timestamp)
+                    and _documents_changed_leaf(document, port, path, leaf, timestamp)
                 )
                 self._a22_reconcile_pending(
                     device_id, port, path, leaf, version, timestamp, reported_change=reported_change,
@@ -1428,7 +1427,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             else:
                 manual = component.get("manu")
                 requested = manual.get("lv") if isinstance(manual, dict) else None
-            if requested != pending.value:
+            if requested != pending.value or (
+                pending.accepted_version is not None and raw_version < pending.accepted_version
+            ):
                 continue
             pending.accepted_version = raw_version
             pending.accepted_timestamp = _desired_field_timestamp(document, channel, field)
@@ -1745,13 +1746,17 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         generation = self._inventory_generation
         try:
             inventory = await self._authenticated_read(self._api.get_gardens)
-            devices = list(initial_devices if initial_devices is not None
-                           else await self._authenticated_read(self._api.get_devices))
+            if initial_devices is None:
+                devices = list(await self._authenticated_read(self._api.get_devices))
+                capture_devices = list(self._api.capture_devices)
+            else:
+                devices = list(initial_devices)
+                capture_devices = list(self._capture_devices)
             garden_membership(inventory, devices)
             async with self._inventory_apply_lock:
                 if not self._inventory_is_current(generation):
                     return
-                await self._accept_inventory(inventory, devices, generation)
+                await self._accept_inventory(inventory, devices, generation, capture_devices=capture_devices)
             if self._inventory_is_current(generation):
                 await self._refresh_garden_plans(inventory, generation, wait=wait_for_plans)
         except asyncio.CancelledError:
@@ -1823,6 +1828,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     async def _accept_inventory(
         self, inventory: GardenInventory, devices: list[DeviceInfo], generation: int,
+        *, capture_devices: list[CaptureDevice],
     ) -> None:
         """Set up incremental MQTT routes before exposing a new complete snapshot."""
         self._validate_runtime_routes(devices)
@@ -1882,6 +1888,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     read.plans, "refreshing",
                 )
         self._all_devices = devices
+        self._capture_devices = list({device.client_id: device for device in capture_devices}.values())
         self._devices = sorted(physical_devices.values(), key=lambda d: d.device_id)
         for device_id in tuple(self._physical_sample_versions):
             if device_id not in physical_devices:
@@ -1926,8 +1933,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if old_thing is not None:
             boundary = self._shadow_route_boundaries.setdefault(old_thing, _ShadowRouteBoundary(None, set()))
             boundary.retire(self._shadow_versions.get(old_thing))
-            if (read_token := self._a22_reads.get(device_id)) is not None:
-                boundary.retired_tokens.add(read_token)
             boundary.retired_tokens.update(
                 pending.token for key, pending in self._pending_fields.items() if key[0] == device_id
             )
@@ -2070,18 +2075,26 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
         # Rejection monitoring is optional: missing cloud permissions must not
         # prevent normal MQTT state and commands from working.
-        if primary.device_type == "controller" or primary.model_token == "VSPLUGA22":
+        if mqtt_client is not self._mqtt_client or not mqtt_client.is_connected or self._shutdown_event.is_set():
+            return
+        current_primary = self.get_device(primary.device_id)
+        if (current_primary is not None and current_primary.mqtt_route == route
+                and (current_primary.device_type == "controller" or current_primary.model_token == "VSPLUGA22")):
             try:
                 await mqtt_client.subscribe([(TOPIC_SHADOW_UPDATE_REJECTED.format(thing=route.thing), 1)])
             except (MQTTError, TimeoutError):
                 self._logger.warning("Cloud command rejection subscription unavailable; timeout remains active")
 
+        if mqtt_client is not self._mqtt_client or not mqtt_client.is_connected or self._shutdown_event.is_set():
+            return
         if self._support_capture.active:
             self._schedule_support_capture_initialization()
 
         self._logger.info("Connected MQTT session for %d devices", len(self._routed_devices(self._devices)))
 
         for device, _route in self._routed_devices(self._devices):
+            if mqtt_client is not self._mqtt_client or not mqtt_client.is_connected:
+                return
             await self._async_request_shadow_refresh(device.device_id)
 
     def _validate_route_owner(self, device_id: str, route: MqttRoute) -> None:
@@ -2096,9 +2109,17 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
     ) -> None:
         """Subscribe one additional thing without disturbing the active connection."""
         route = device.mqtt_route
-        if (route is None or mqtt_client is not self._mqtt_client or not mqtt_client.is_connected
-                or self._shutdown_event.is_set()
-                or (generation is not None and not self._inventory_is_current(generation))):
+
+        def still_current() -> bool:
+            if (mqtt_client is not self._mqtt_client or not mqtt_client.is_connected
+                    or self._shutdown_event.is_set()):
+                return False
+            if generation is not None:
+                return self._inventory_is_current(generation)
+            current = self.get_device(device.device_id)
+            return current is not None and current.mqtt_route == route
+
+        if route is None or not still_current() or (track and route in self._subscribed_routes):
             return
         self._validate_route_owner(device.device_id, route)
         self._route_owners[route] = device.device_id
@@ -2109,17 +2130,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             (TOPIC_SHADOW_UPDATE_DELTA.format(thing=route.thing), 1),
             (TOPIC_CHANNEL_APP.format(topic_prefix=route.channel_prefix), 1),
         ])
-        if (mqtt_client is not self._mqtt_client or not mqtt_client.is_connected
-                or self._shutdown_event.is_set()
-                or (generation is not None and not self._inventory_is_current(generation))):
+        if not still_current() or (track and route in self._subscribed_routes):
             return
         if device.device_type == "controller" or device.model_token == "VSPLUGA22":
             try:
                 await mqtt_client.subscribe([(TOPIC_SHADOW_UPDATE_REJECTED.format(thing=route.thing), 1)])
             except (MQTTError, TimeoutError):
                 self._logger.warning("Cloud command rejection subscription unavailable; timeout remains active")
-        if (track and mqtt_client is self._mqtt_client and mqtt_client.is_connected
-                and not self._shutdown_event.is_set()):
+        if track and still_current():
             self._subscribed_routes.add(route)
 
     async def _disconnect_mqtt_client(self) -> None:
@@ -2210,9 +2228,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     document = self._parse_json_object(payload)
                     device = self.get_device(device_id)
                     parsed_shadow = parse_shadow_document(document)
-                    if device is None or device.mqtt_route is None or not self._accept_shadow_route_document(
-                        device_id, device.mqtt_route.thing, document, topic,
+                    if device is None or device.mqtt_route is None:
+                        return
+                    if topic.endswith("/update/accepted") and await self._accept_delayed_shadow_ack(
+                        device_id, device.mqtt_route.thing, document,
                     ):
+                        self._notify_shadow_changed()
+                        return
+                    if not self._accept_shadow_route_document(device_id, device.mqtt_route.thing, document, topic):
                         return
                     if topic.endswith("/update/accepted"):
                         self._a22_accept_ack(device_id, document)
@@ -2282,6 +2305,32 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if updated:
             # MQTT pushes must not restart Home Assistant's REST poll timer.
             self._notify_shadow_changed()
+
+    async def _accept_delayed_shadow_ack(
+        self, device_id: str, thing: str, document: dict[str, object],
+    ) -> bool:
+        boundary = self._shadow_route_boundaries.get(thing)
+        highest = self._shadow_versions.get(thing)
+        token = document.get("clientToken")
+        version = document.get("version")
+        if (boundary is None or highest is None or type(version) is not int or not 0 <= version < highest
+                or not isinstance(token, str) or token in boundary.retired_tokens
+                or (boundary.retired_version is not None and version <= boundary.retired_version)):
+            return False
+        choice = self._pending_manual_choices.get(token)
+        receipt = self._already_confirmed_tokens.get(token)
+        if not (
+            (choice is not None and choice.device_id == device_id)
+            or (receipt is not None and receipt.device_id == device_id)
+            or any(key[0] == device_id and pending.token == token for key, pending in self._pending_fields.items())
+            or any(key[0] == device_id and pending.token == token for key, pending in self._a22_pending.items())
+        ):
+            return False
+        self._a22_accept_ack(device_id, document)
+        self._accept_pending_fields(device_id, document)
+        self._forget_confirmed_receipt(device_id, token)
+        await self._accept_manual_choice(device_id, document)
+        return True
 
     def _accept_shadow_route_document(
         self, device_id: str, thing: str, document: dict[str, object], topic: str,
@@ -2811,14 +2860,17 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         *, e42a: bool,
     ) -> set[_Channel]:
         """Keep confirmed per-component manual/plan facts apart from desired fallback."""
-        if not isinstance(reported, dict):
-            return set()
         current = document.get("current", document)
         if not isinstance(current, dict):
             return set()
         raw_version = current.get("version")
         version = raw_version if type(raw_version) is int and raw_version >= 0 else None
         recovery = self._manual_fact_recovery.get(device_id)
+        device = self.get_device(device_id)
+        recovering = recovery is not None or (
+            device is not None and device.mqtt_route is not None
+            and device.mqtt_route.thing in self._shadow_route_boundaries
+        )
         current_read = False
         if recovery is not None:
             token = document.get("clientToken")
@@ -2828,7 +2880,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if version is None:
                 return set()
             if current_read:
-                device = self.get_device(device_id)
                 highest = self._shadow_versions.get(device.mqtt_route.thing) if device and device.mqtt_route else None
                 if any(floor is not None and version < floor for floor in (recovery.retired_version, highest)):
                     return set()
@@ -2840,6 +2891,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 or (recovery.read_version is not None and version < recovery.read_version)
             ):
                 return set()
+        if not isinstance(reported, dict):
+            return set()
         metadata = current.get("metadata")
         metadata = metadata.get("reported") if isinstance(metadata, dict) else None
         eligible_modes: set[_Channel] = set()
@@ -2859,6 +2912,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 provenance_key = (device_id, channel, field)
                 incoming = _ReportedFieldProvenance(version=version, timestamp=timestamp)
                 previous = self._manual_fact_provenance.get(provenance_key)
+                if (
+                    recovering and facts.get(field) is None and topic.endswith("/update/documents")
+                    and isinstance(document.get("previous"), dict)
+                    and not _documents_changed_leaf(document, channel, (field,), raw_value, timestamp)
+                ):
+                    continue
                 if not _reported_field_is_fresh(previous, incoming, topic) and not (
                     current_read and field not in facts and previous is not None
                     and (previous.version is None or (version is not None and version >= previous.version))
@@ -2908,15 +2967,33 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         return snapshot
 
     async def _async_refresh_stale_shadow_states(self) -> None:
-        """Re-request shadow state when a device is stuck in a disconnected state."""
         if not self.is_mqtt_connected:
             return
-        for device, _route in self._routed_devices(self._devices):
-            if self._shadow_connection_state(device.device_id) is not False:
+        for device, route in self._routed_devices(self._devices):
+            if (self._shadow_connection_state(device.device_id) is not False
+                    and not self._manual_recovery_incomplete(device, route)):
                 continue
             if not self._shadow_refresh_due(device.device_id):
                 continue
             await self._async_request_shadow_refresh(device.device_id)
+
+    def _manual_recovery_incomplete(self, device: DeviceInfo, route: MqttRoute) -> bool:
+        recovery = self._manual_fact_recovery.get(device.device_id)
+        boundary = self._shadow_route_boundaries.get(route.thing)
+        if device.device_type != "controller" or (recovery is None and boundary is None):
+            return False
+        facts = tuple(
+            self._confirmed_manual_facts.get((device.device_id, channel), {})
+            for channel in self.selected_controls(device.device_id)
+        )
+        if device.model_token == "VSCTL002":
+            if device.device_id not in self._e25_selection:
+                return True
+        else:
+            facts = tuple(report for report in facts if report)
+            if not facts:
+                return any(read is not None and read.read_token is not None for read in (recovery, boundary))
+        return any("mode" not in report or "inPlan" not in report for report in facts)
 
     def _shadow_connection_state(self, device_id: str) -> bool | None:
         device_shadow = self._shadow_states.get(device_id)
@@ -2952,8 +3029,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if device.model_token == "VSPLUGA22":
                 self._a22_reads[device_id] = token
             if boundary is not None:
-                if boundary.read_token is not None:
-                    boundary.retired_tokens.add(boundary.read_token)
                 boundary.read_token = token
             if recovery is not None:
                 recovery.read_token = token
@@ -3198,18 +3273,17 @@ def _desired_field_timestamp(document: dict[str, object], channel: _Channel, fie
     return _fan_level_timestamp(document, channel, reported=False)
 
 
-def _a22_documents_changed_leaf(
-    document: dict[str, object], port: str, path: tuple[str, ...],
+def _documents_changed_leaf(
+    document: dict[str, object], channel: str, path: tuple[str, ...],
     value: object, timestamp: int | None,
 ) -> bool:
-    """Use a documents transition, not its unchanged snapshot, as A22 write evidence."""
     previous = document.get("previous")
     if not isinstance(previous, dict):
         return False
     old: object = extract_shadow_reported(previous)
     metadata = previous.get("metadata")
     old_meta: object = metadata.get("reported") if isinstance(metadata, dict) else None
-    for part in (port, *path):
+    for part in (channel, *path):
         old = old.get(part) if isinstance(old, dict) else None
         old_meta = old_meta.get(part) if isinstance(old_meta, dict) else None
     old_stamp = old_meta.get("timestamp") if isinstance(old_meta, dict) else None

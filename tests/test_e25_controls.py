@@ -270,7 +270,7 @@ async def test_e25_route_loss_retires_controls_until_fresh_report(
         registry.async_update_entity(light_id, name="My Light", hidden_by=er.RegistryEntryHider.USER)
 
         unrouted = replace(DEVICE, model=model, device_type=device_type, mqtt_route=None)
-        await coordinator._accept_inventory(inventory, [unrouted, E42A], generation)
+        await coordinator._accept_inventory(inventory, [unrouted, E42A], generation, capture_devices=[])
         await hass.async_block_till_done()
         assert coordinator.get_device(DEVICE.device_id) == unrouted
         assert not coordinator.selected_controls(DEVICE.device_id)
@@ -287,13 +287,13 @@ async def test_e25_route_loss_retires_controls_until_fresh_report(
         await _report(coordinator, 2, version=2, timestamp=200, topic="update/accepted")
         if not model:
             await coordinator._accept_inventory(
-                inventory, [replace(unrouted, mqtt_route=DEVICE.mqtt_route), E42A], generation,
+                inventory, [replace(unrouted, mqtt_route=DEVICE.mqtt_route), E42A], generation, capture_devices=[],
             )
             await hass.async_block_till_done()
             assert fan_platform.entities == other_fans
             assert light_platform.entities == other_lights
 
-        await coordinator._accept_inventory(inventory, [DEVICE, E42A], generation)
+        await coordinator._accept_inventory(inventory, [DEVICE, E42A], generation, capture_devices=[])
         await _report(coordinator, 2, topic="update/accepted")
         await _report(coordinator, 2, version=2, timestamp=200, desired=True, topic="update/accepted")
         await _report(coordinator, version=3, timestamp=300, include_selection=False, topic="update/accepted")
@@ -601,7 +601,7 @@ async def test_e25_route_loss_cancels_obsolete_retry(
 
             unrouted = replace(DEVICE, model="", mqtt_route=None)
             await coordinator._accept_inventory(
-                GardenInventory(()), [unrouted], coordinator._inventory_generation,
+                GardenInventory(()), [unrouted], coordinator._inventory_generation, capture_devices=[],
             )
             await hass.async_block_till_done()
             assert not fan_platform.entities and not light_platform.entities

@@ -1139,6 +1139,7 @@ async def test_superseded_subscription_cannot_commit_and_recovery_adds_once(
     coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
     await _start_gardens(coordinator)
     original_inventory = coordinator.garden_inventory
+    original_capture_topics = coordinator._support_capture_topic_names()
     new_device = DeviceInfo("device-3", '3', MqttRoute("thing-3", "topic/3"), "Third", True, 66079, "controller")
     api.devices.append(new_device)
     api.gardens = _garden_inventory(added=True)
@@ -1165,6 +1166,7 @@ async def test_superseded_subscription_cannot_commit_and_recovery_adds_once(
         resume.set()
         await asyncio.wait_for(stale, timeout=2)
     assert coordinator.garden_inventory == original_inventory
+    assert coordinator._support_capture_topic_names() == original_capture_topics
     assert received == [("device-1", "device-2")]
     assert coordinator.get_device(new_device.device_id) is None
     assert new_device.mqtt_route not in coordinator._subscribed_routes
@@ -1188,9 +1190,76 @@ async def test_superseded_subscription_cannot_commit_and_recovery_adds_once(
         await coordinator.async_refresh_inventory(force=True)
         assert received == [("device-1", "device-2"), ("device-1", "device-2", "device-3")]
         assert coordinator.garden_inventory == api.gardens
+        assert "topic/3/channel/app" in coordinator._support_capture_topic_names()
         await coordinator.async_refresh_inventory(force=True)
         assert received[-1] == ("device-1", "device-2", "device-3")
     finally:
+        await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize("blocked_thing", ["thing-2", "thing-3"])
+async def test_reconnect_skips_superseded_routes_and_retains_sent_ownership(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch, blocked_thing: str,
+) -> None:
+    api = _GardenApiStub()
+    third = DeviceInfo("device-3", "3", MqttRoute("thing-3", "topic/3"), "Third", True, 66079, "controller")
+    api.devices.append(third)
+    api.gardens = _garden_inventory(added=True)
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    entered, resume = asyncio.Event(), asyncio.Event()
+    reconnect: asyncio.Task[None] | None = None
+    try:
+        await _start_gardens(coordinator)
+        original = _MqttStub.instances[-1]
+        subscribe = _MqttStub.subscribe
+
+        async def delayed(mqtt: _MqttStub, topics: list[tuple[str, int]]) -> None:
+            await subscribe(mqtt, topics)
+            if mqtt is not original and not entered.is_set() and any(
+                f"/{blocked_thing}/shadow/get/accepted" in topic for topic, _ in topics
+            ):
+                entered.set()
+                await resume.wait()
+
+        monkeypatch.setattr(_MqttStub, "subscribe", delayed)
+        reconnect = asyncio.create_task(coordinator._connect_mqtt())
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        mqtt = _MqttStub.instances[-1]
+        replacement = MqttRoute("thing-3-new", "topic/3-new")
+        api.devices[-1] = replace(third, mqtt_route=replacement)
+        first, second, empty = api.gardens.gardens
+        api.gardens = GardenInventory((
+            first, replace(second, members=(second.members[0], GardenMember("device-3", replacement.thing))), empty,
+        ))
+        await coordinator.async_refresh_inventory(force=True)
+        assert coordinator.get_device("device-3").mqtt_route == replacement
+        resume.set()
+        await asyncio.wait_for(reconnect, timeout=2)
+
+        assert coordinator._mqtt_client is mqtt
+        assert replacement in coordinator._subscribed_routes
+        assert third.mqtt_route not in coordinator._subscribed_routes
+        assert coordinator._route_topic_to_device("topic/3/channel/app") is None
+        assert coordinator._route_topic_to_device("topic/3-new/channel/app") == "device-3"
+        assert ("$aws/things/thing-3/shadow/update/rejected", 1) not in mqtt.subscribed_topics
+        if blocked_thing == "thing-2":
+            assert third.mqtt_route not in coordinator._route_owners
+            assert ("topic/3/channel/app", 1) not in mqtt.subscribed_topics
+        else:
+            assert coordinator._route_owners[third.mqtt_route] == "device-3"
+            assert ("topic/3/channel/app", 1) in mqtt.subscribed_topics
+            api.devices.append(replace(third, device_id="device-4"))
+            api.gardens = GardenInventory((
+                first, replace(second, members=(*api.gardens.gardens[1].members,
+                                                GardenMember("device-4", "thing-3"))), empty,
+            ))
+            await coordinator.async_refresh_inventory(force=True)
+            assert coordinator.get_device("device-4") is None
+            assert coordinator._route_owners[third.mqtt_route] == "device-3"
+    finally:
+        resume.set()
+        if reconnect is not None:
+            await asyncio.gather(reconnect, return_exceptions=True)
         await coordinator.async_shutdown()
 
 
@@ -1365,6 +1434,45 @@ async def test_inventory_topic_prefix_change_subscribes_new_route(
         count = mqtt.subscribed_topics.count((topic, 1))
         await coordinator.async_refresh_inventory(force=True)
         assert mqtt.subscribed_topics.count((topic, 1)) == count
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_support_capture_candidates_follow_committed_inventory(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    try:
+        await _start_gardens(coordinator)
+        prior = coordinator._support_capture_topic_names()
+        original = api.devices[1]
+        replacement = MqttRoute("thing-new", "topic/new")
+        api.devices[1] = replace(original, mqtt_route=replacement)
+        first, second, empty = api.gardens.gardens
+        api.gardens = GardenInventory((
+            replace(first, members=(GardenMember("device-1", replacement.thing),)), second, empty,
+        ))
+        skipped = CaptureDevice("skipped-thing", "", "skipped/topic", "Unknown", "unknown", ("deviceId",))
+        api.capture_devices_override = [*api.capture_devices, skipped, skipped]
+        assert coordinator._support_capture_topic_names() == prior
+        await coordinator.async_refresh_inventory(force=True)
+        topics = coordinator._support_capture_topic_names()
+        assert "$aws/things/thing-new/shadow/get/accepted" in topics
+        assert "topic/new/channel/app" in topics
+        assert "$aws/things/thing-1/shadow/get/accepted" not in topics
+        assert "topic/1/channel/app" not in topics
+        assert "$aws/things/skipped-thing/shadow/get/accepted" in topics
+        assert "skipped/topic/channel/app" in topics
+        assert coordinator.get_device("device-1").mqtt_route == replacement
+        assert len(coordinator._capture_devices) == 3
+        assert all(device.mqtt_route is None or device.mqtt_route.thing != "skipped-thing"
+                   for device in coordinator.devices)
+
+        api.capture_devices_override = [CaptureDevice("stale", "", "stale/topic", "Stale", "unknown")]
+        api.failure = VivosunResponseError("inventory rejected")
+        await coordinator.async_refresh_inventory(force=True)
+        assert coordinator._support_capture_topic_names() == topics
     finally:
         await coordinator.async_shutdown()
 
@@ -1811,6 +1919,136 @@ async def test_spectrum_requires_current_manual_reports_after_reconnect(
                 if name.endswith("/shadow/update")] == [
             (f"{topic}/update", {"state": {"desired": {"light": {"manu": {"spec": 100}}}}}, 1),
         ]
+    finally:
+        await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize("model", ["VSCTL001", "VSCTLE42A"])
+async def test_desired_documents_do_not_recover_manual_authority(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch, model: str,
+) -> None:
+    api = _GardenApiStub()
+    api.devices[1] = replace(api.devices[1], model=model)
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    topic = "$aws/things/thing-1/shadow"
+    reported = {"light": {"mode": 0, "inPlan": 0, "spec": 50}}
+    metadata = {"reported": {"light": {"mode": {"timestamp": 100}, "inPlan": {"timestamp": 100}}}}
+    previous = {"version": 10, "state": {"reported": reported}, "metadata": metadata}
+    try:
+        await _start_gardens(coordinator)
+        await _MqttStub.instances[-1].emit(f"{topic}/get/accepted", json.dumps(previous).encode())
+        assert coordinator.manual_restore_allowed("device-1", "light")
+        await coordinator._connect_mqtt()
+        mqtt = _MqttStub.instances[-1]
+        spectrum = VivosunSpectrumSelect(coordinator, "device-1")
+        current = {**previous, "version": 11, "state": {"reported": reported, "desired": {"light": {"lv": 80}}}}
+        await mqtt.emit(f"{topic}/update/documents", json.dumps({
+            "previous": previous, "current": current,
+        }).encode())
+        assert spectrum.current_option == "Vegetative"
+        assert coordinator.reported_operation_mode("device-1", "light") is None
+        assert not coordinator.manual_restore_allowed("device-1", "light")
+        with pytest.raises(ServiceValidationError, match="manual mode"):
+            await spectrum.async_select_option("Bloom")
+
+        mode_only = {"version": 12, "state": {"reported": reported}, "metadata": {"reported": {"light": {
+            "mode": {"timestamp": 110}, "inPlan": {"timestamp": 100},
+        }}}}
+        await mqtt.emit(f"{topic}/update/documents", json.dumps({
+            "previous": current, "current": mode_only,
+        }).encode())
+        assert coordinator.reported_operation_mode("device-1", "light") == 0
+        assert not coordinator.manual_restore_allowed("device-1", "light")
+        await mqtt.emit(f"{topic}/update/accepted", json.dumps({
+            "version": 12, "state": {"reported": {"light": {"inPlan": 0}}},
+            "metadata": {"reported": {"light": {"inPlan": {"timestamp": 110}}}},
+        }).encode())
+        assert coordinator.manual_restore_allowed("device-1", "light")
+
+        nonmanual = {"version": 13, "state": {"reported": {"light": {"mode": 1, "inPlan": 1}}},
+                     "metadata": {"reported": {"light": {
+                         "mode": {"timestamp": 120}, "inPlan": {"timestamp": 120},
+                     }}}}
+        await mqtt.emit(f"{topic}/update/documents", json.dumps({
+            "previous": nonmanual, "current": {**nonmanual, "version": 14},
+        }).encode())
+        assert not coordinator.manual_restore_allowed("device-1", "light")
+    finally:
+        await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize(("model", "reacquire"), [
+    ("VSCTL001", False), ("VSCTL002", False), ("VSCTL002", True),
+])
+async def test_manual_recovery_retries_despite_healthy_telemetry(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch, model: str, reacquire: bool,
+) -> None:
+    api = _GardenApiStub()
+    original = api.devices[1] = replace(api.devices[1], model=model)
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    get_topic = TOPIC_SHADOW_GET.format(thing="thing-1")
+    accepted = TOPIC_SHADOW_GET_ACCEPTED.format(thing="thing-1")
+    reported = {"ctrlTyp": 4, "cFan": {"mode": 0, "inPlan": 0}}
+    try:
+        await _start_gardens(coordinator)
+        await _MqttStub.instances[-1].emit(accepted, json.dumps({
+            "version": 10, "state": {"reported": reported},
+        }).encode())
+        assert coordinator.manual_restore_allowed("device-1", "cFan")
+        if reacquire:
+            inventory = api.gardens
+            first, *others = inventory.gardens
+            api.devices[1] = replace(original, mqtt_route=None)
+            api.gardens = GardenInventory((replace(first, members=(GardenMember("device-1", None),)), *others))
+            await coordinator.async_refresh_inventory(force=True)
+            api.devices[1] = original
+            api.gardens = inventory
+            await coordinator.async_refresh_inventory(force=True)
+            assert not coordinator.selected_controls("device-1")
+        else:
+            await coordinator._connect_mqtt()
+        mqtt = _MqttStub.instances[-1]
+        await mqtt.emit("topic/1/channel/app", b'{"inTemp":2300}')
+        assert coordinator.data["shadows"]["device-1"]["connection"]["connected"] is True
+
+        def requests() -> list[str]:
+            return [
+                token for name, payload, *_ in mqtt.published
+                if name == get_topic and isinstance(token := json.loads(payload).get("clientToken"), str)
+            ]
+
+        initial = requests()
+        assert len(initial) == 1
+        await coordinator._async_refresh_stale_shadow_states()
+        assert requests() == initial
+        coordinator._last_shadow_refresh_request_at["device-1"] -= timedelta(seconds=31)
+        await coordinator._async_refresh_stale_shadow_states()
+        assert len(requests()) == 2 and requests()[-1] != initial[0]
+        await mqtt.emit(accepted, json.dumps({
+            "version": 10, "clientToken": initial[0], "state": {"reported": reported},
+        }).encode())
+        assert not coordinator.manual_restore_allowed("device-1", "cFan")
+        await mqtt.emit(accepted, json.dumps({
+            "version": 10, "clientToken": requests()[-1],
+            "state": {"reported": {"ctrlTyp": 4, "cFan": {"mode": 0}}},
+        }).encode())
+        assert not coordinator.manual_restore_allowed("device-1", "cFan")
+        coordinator._last_shadow_refresh_request_at["device-1"] -= timedelta(seconds=31)
+        await coordinator._async_refresh_stale_shadow_states()
+        assert len(requests()) == 3
+        await mqtt.emit(accepted, json.dumps({
+            "version": 10, "clientToken": requests()[-1],
+            "state": {"reported": {"cFan": {"inPlan": 0}}},
+        }).encode())
+        assert coordinator.manual_restore_allowed("device-1", "cFan")
+        coordinator._last_shadow_refresh_request_at["device-1"] -= timedelta(seconds=31)
+        await coordinator._async_refresh_stale_shadow_states()
+        assert len(requests()) == 3
+        await mqtt.emit(accepted, json.dumps({
+            "version": 9, "clientToken": requests()[-1],
+            "state": {"reported": {"cFan": {"mode": 1, "inPlan": 1}}},
+        }).encode())
+        assert coordinator.manual_restore_allowed("device-1", "cFan")
     finally:
         await coordinator.async_shutdown()
 
@@ -3011,6 +3249,18 @@ async def test_same_thing_reacquisition_rejects_stale_authority_and_operations(
             assert not coordinator.manual_restore_allowed("device-1", "light")
             assert coordinator.reported_operation_mode("device-1", "light") is None
 
+        boundary = coordinator._shadow_route_boundaries["thing-1"]
+        retired = boundary.retired_tokens.copy()
+        assert old_token in retired
+        reads = [json.loads(mqtt.published[-1][1])["clientToken"]]
+        for _ in range(3):
+            await coordinator._async_request_shadow_refresh("device-1")
+            reads.append(json.loads(mqtt.published[-1][1])["clientToken"])
+        assert len(set(reads)) == 4
+        assert boundary.retired_tokens == retired
+        for stale_read in reads[:-1]:
+            await report("thing-1", 43, 0, 0, 70, token=stale_read)
+            assert not coordinator.manual_restore_allowed("device-1", "light")
         await report("thing-1", 43, 0, 0, 70, suffix="update/accepted", token=old_token)
         assert not coordinator.manual_restore_allowed("device-1", "light")
         await mqtt.emit("$aws/things/thing-1/shadow/update/rejected", json.dumps({
@@ -3120,8 +3370,9 @@ async def test_same_thing_reacquisition_accepts_correlated_unchanged_read(
 
 
 @pytest.mark.parametrize("ack_first", [False, True])
+@pytest.mark.parametrize("read_version", [71, 72])
 async def test_reacquired_route_accepts_current_ack_in_either_order(
-    hass: HomeAssistant, monkeypatch: MonkeyPatch, ack_first: bool,
+    hass: HomeAssistant, monkeypatch: MonkeyPatch, ack_first: bool, read_version: int,
 ) -> None:
     api = _GardenApiStub()
     original = api.devices[1]
@@ -3156,18 +3407,37 @@ async def test_reacquired_route_accepts_current_ack_in_either_order(
         assert command["state"]["desired"] == desired
         await coordinator._async_request_shadow_refresh("device-1")
         read = {
-            "version": 71, "clientToken": json.loads(mqtt.published[-1][1])["clientToken"],
+            "version": read_version, "clientToken": json.loads(mqtt.published[-1][1])["clientToken"],
             "state": {"reported": reported, "desired": desired},
         }
         ack = {"version": 71, "clientToken": command["clientToken"], "state": {"desired": desired}}
-        events = [(ack_topic, ack), (get_topic, read)] if ack_first else [(get_topic, read), (ack_topic, ack)]
-        for topic, message in events:
-            await mqtt.emit(topic, json.dumps(message).encode())
+        if ack_first:
+            await mqtt.emit(ack_topic, json.dumps(ack).encode())
+            await mqtt.emit(get_topic, json.dumps(read).encode())
+        else:
+            await mqtt.emit(get_topic, json.dumps(read).encode())
+            if read_version > 71:
+                await mqtt.emit(ack_topic, json.dumps({
+                    **ack, "clientToken": "foreign-command",
+                }).encode())
+                await mqtt.emit(ack_topic, json.dumps({
+                    **ack, "state": {"desired": {"light": {"manu": {"lv": 81}}}},
+                }).encode())
+                await mqtt.emit(TOPIC_SHADOW_UPDATE_ACCEPTED.format(thing="thing-2"), json.dumps(ack).encode())
+                assert coordinator._pending_fields[("device-1", "light", "level")].accepted_version is None
+                assert coordinator.remembered_manual_selection("device-1", "light") is None
+                ack = {**ack, "state": {"desired": desired, "reported": {
+                    "light": {"mode": 1, "inPlan": 1, "lv": 90, "spec": 100},
+                }}}
+            await mqtt.emit(ack_topic, json.dumps(ack).encode())
 
         pending = coordinator._pending_fields[("device-1", "light", "level")]
         assert pending.accepted_version == 71
         assert coordinator.remembered_manual_selection("device-1", "light") == 80
         assert coordinator._shadow_states["device-1"]["light"]["level"] == 50
+        assert coordinator.manual_restore_allowed("device-1", "light")
+        assert coordinator._shadow_states["device-1"]["light"].get("spectrum") is None
+        assert coordinator._shadow_versions["thing-1"] == read_version
     finally:
         await coordinator.async_shutdown()
 
