@@ -87,3 +87,24 @@ def test_nested_updates_and_unrelated_components_preserve_existing_state() -> No
     assert initial["aircd"] == {"state": 1, "target_temp": 2300}
     assert initial["reported_supported"]["seed"] == {"state": 1}
     assert initial["ports"]["usb1"] == {"mode": 0, "lv": 100}
+
+
+def test_duct_actual_output_is_independent_of_manual_selection_and_sparse_updates() -> None:
+    initial = parse_reported_fragment({"dFan": {
+        "mode": 2, "lv": 30, "manu": {"lv": 35},
+    }})
+    assert initial["dFan"]["level"] == 30
+    assert initial["dFan"]["manual_level"] == 35
+
+    manual_only = parse_reported_fragment({"dFan": {"manu": {"lv": 50}}})
+    assert manual_only["dFan"] == {"manual_level": 50}
+    _deep_merge_mapping(initial, manual_only)
+    assert initial["dFan"]["level"] == 30
+    assert initial["dFan"]["manual_level"] == 50
+    assert initial["dFan"]["mode"] == 2
+
+    _deep_merge_mapping(initial, parse_reported_fragment({"dFan": {"lv": 0}}))
+    assert initial["dFan"]["level"] == 0
+    _deep_merge_mapping(initial, parse_reported_fragment({"dFan": {"lv": None}}))
+    assert initial["dFan"]["level"] is None
+    assert initial["dFan"]["manual_level"] == 50

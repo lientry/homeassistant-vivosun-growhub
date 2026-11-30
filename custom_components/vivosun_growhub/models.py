@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from .devices import MODEL_THB1, MODEL_W70, MODEL_W72
+from .devices import STATE_HEATER_MODELS
 
 if TYPE_CHECKING:
     from .coordinator import VivosunCoordinator
@@ -59,36 +58,7 @@ class DeviceInfo:
 
     @property
     def heater_uses_state_power(self) -> bool:
-        return self.model_token in (MODEL_W70, MODEL_W72)
-
-
-def infer_device_type(name: str, model: str = "", *, client_id: str = "") -> str:
-    """Infer device type from stable model tokens and friendly-name hints."""
-    combined = f"{name} {model} {client_id}".lower()
-    model_token = model.upper()
-    if model_token == "VSPLUGA10":
-        return "a10"
-    if model_token == "VSPLUGA22":
-        return "a22"
-    if model_token == "VSSBS40":
-        return "vseed"
-    if model_token == "VSACA08":
-        return "air_conditioner"
-    if model_token == MODEL_THB1:
-        return "aerolab"
-    if model_token.startswith("VSCTL") or "growhub" in combined or "controller" in combined:
-        return "controller"
-    if model_token.startswith("VSDRY") or "aerodrain" in combined or "dehumidifier" in combined:
-        return "dehumidifier"
-    if model_token.startswith(("VSHMD", "VSHUM")) or "aerostream" in combined or "humidifier" in combined:
-        return "humidifier"
-    if model_token.startswith("VSHT") or "aeroflux" in combined or "heater" in combined:
-        return "heater"
-    if "growcam" in combined or "camera" in combined:
-        return "camera"
-    if model_token.startswith("VSCB") or "vcure" in combined:
-        return "curing_box"
-    return "unknown"
+        return self.model_token in STATE_HEATER_MODELS
 
 
 @dataclass(slots=True, frozen=True)
@@ -101,12 +71,6 @@ class CaptureDevice:
     name: str
     device_type: str
     missing_fields: tuple[str, ...] = ()
-
-
-def model_from_client_id(client_id: str) -> str:
-    parts = client_id.split("-")
-    candidate = parts[1] if len(parts) >= 2 else client_id
-    return candidate if re.fullmatch(r"VS[A-Z]+[0-9][A-Z0-9]*", candidate, re.IGNORECASE) else ""
 
 
 @dataclass(slots=True, frozen=True)

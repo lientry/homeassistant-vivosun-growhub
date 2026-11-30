@@ -43,7 +43,7 @@ from .const import (
     SENSOR_UNAVAILABLE_SENTINEL,
     SERVER_PLATFORM,
 )
-from .devices import MODEL_THB1, THB1_GROUP
+from .devices import MODEL_A10, MODEL_THB1, THB1_GROUP, infer_device_type, model_from_client_id
 from .encryption import encrypt_request_body
 from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunResponseError
 from .gardens import GardenInventory, GardenPlans, parse_garden_inventory, parse_garden_plans
@@ -54,8 +54,6 @@ from .models import (
     DeviceInfo,
     MqttRoute,
     PlanStageInfo,
-    infer_device_type,
-    model_from_client_id,
 )
 from .redaction import redact_identifier, sanitize_mapping_for_debug
 from .support_capture import summarize_rest_telemetry
@@ -70,7 +68,6 @@ _LOGGER = logging.getLogger(__name__)
 _AUTH_MESSAGE_MARKERS = ("auth", "credential", "forbidden", "invalid", "login", "password", "token", "unauthorized")
 _SP_APP_ID = "com.vivosun.android"
 _NO_SCENE_DEVICE_TYPES = frozenset({"curing_box", "vseed"})
-_NO_POINT_LOG_DEVICE_TYPES = frozenset({"a10"})
 _UNROUTED_DEVICE_TYPES = frozenset({"camera", "aerolab"})
 
 
@@ -194,7 +191,7 @@ class VivosunApiClient:
         ) else None
         routed_type = device_type not in _UNROUTED_DEVICE_TYPES
         route = MqttRoute(safe_thing, safe_prefix) if routed_type and safe_thing and safe_prefix else None
-        supports_point_log = device_type not in _NO_POINT_LOG_DEVICE_TYPES and (
+        supports_point_log = model.upper() != MODEL_A10 and (
             scene_id is not None or device_type in _NO_SCENE_DEVICE_TYPES
         ) and (route is not None or device_type not in ("unknown", "camera"))
         if device_type == "aerolab":
@@ -205,7 +202,8 @@ class VivosunApiClient:
             missing_fields.append("deviceId")
         if (
             scene_id is None
-            and device_type not in _NO_SCENE_DEVICE_TYPES | _NO_POINT_LOG_DEVICE_TYPES
+            and model.upper() != MODEL_A10
+            and device_type not in _NO_SCENE_DEVICE_TYPES
             and device_type != "camera"
         ):
             missing_fields.append("sceneId")

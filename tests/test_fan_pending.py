@@ -11,8 +11,9 @@ import pytest
 from homeassistant.helpers.entity_platform import EntityPlatform
 from homeassistant.setup import async_setup_component
 
+from custom_components.vivosun_growhub.devices import model_from_client_id
 from custom_components.vivosun_growhub.fan import VivosunCirculationFanEntity, VivosunDuctFanEntity
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 from custom_components.vivosun_growhub.shadow import dfan_shadow_to_percentage, parse_shadow_document
 from tests.test_light_pending import _receive, _setup
 
@@ -107,7 +108,7 @@ async def test_fan_same_controller_channel_isolation(hass: HomeAssistant) -> Non
         await fans[1].async_set_percentage(40)
         await fans[2].async_set_preset_mode("natural_wind")
         assert (fans[0].percentage, fans[1].percentage, fans[2].preset_mode) == (50, 40, "natural_wind")
-        assert len(coordinator._pending_fields) == 4
+        assert len(coordinator._pending_fields) == 3
         assert len({topic for topic, _ in mqtt.published}) == 2
         first = mqtt.published[0][1]["clientToken"]
         await _receive(coordinator, "thing-0", "update/rejected", {"clientToken": first, "code": 403})
@@ -120,7 +121,6 @@ async def test_fan_same_controller_channel_isolation(hass: HomeAssistant) -> Non
 async def test_duct_auto_is_zero_output_and_bare_on_changes_mode(hass: HomeAssistant) -> None:
     """Record the unresolved power-button policy without imposing a new Auto rule."""
     coordinator, mqtt, _ = _setup(hass)
-    # The controller identity determines Auto=2 instead of the legacy Auto=1.
     coordinator._devices = [DeviceInfo(
         "light-0", 'VSCTLE42A', MqttRoute("vivosun-VSCTLE42A-test", "topic/0"), "GrowHub E42A",
         True, 66078, "controller",
@@ -346,7 +346,7 @@ async def test_fan_publish_failure_clears_pending_or_confirmed_receipt(
 
 
 @pytest.mark.parametrize(
-    "client_id,auto_code", [("vivosun-VSCTLE42A-test", 2), ("thing-0", 1)],
+    "client_id,auto_code", [("vivosun-VSCTLE42A-test", 2), ("vivosun-VSCTL001-test", 2)],
 )
 @pytest.mark.parametrize("reported_level", [0, 70], ids=["auto-zero", "auto-positive"])
 async def test_native_ha_auto_toggle_off_projects_mode_and_level_before_report(
@@ -426,11 +426,11 @@ async def test_duct_off_confirmation_keeps_other_field_provisional(
     hass: HomeAssistant, first_field: str,
 ) -> None:
     """Partial reports cannot settle the other locally commanded field."""
-    coordinator, mqtt, _ = _setup(hass)
+    coordinator, mqtt, _ = _setup(hass, model="VSCTLE42A")
     fan = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
-            "version": 100, "state": {"reported": {"dFan": {"mode": 1, "lv": 70}}},
+            "version": 100, "state": {"reported": {"dFan": {"mode": 2, "lv": 70}}},
             "metadata": {"reported": {"dFan": {
                 "mode": {"timestamp": 1000}, "lv": {"timestamp": 1000},
             }}},
@@ -460,7 +460,7 @@ async def test_duct_off_confirmation_keeps_other_field_provisional(
 
         # Old GET with a newer whole-shadow version must not undo still-pending output.
         await _receive(coordinator, "thing-0", "get/accepted", {
-            "version": 103, "state": {"reported": {"dFan": {"mode": 1, "lv": 70}}},
+            "version": 103, "state": {"reported": {"dFan": {"mode": 2, "lv": 70}}},
             "metadata": {"reported": {"dFan": {
                 "mode": {"timestamp": 1000}, "lv": {"timestamp": 1000},
             }}},
@@ -481,7 +481,7 @@ async def test_duct_off_confirmation_keeps_other_field_provisional(
 
 
 async def test_mode_only_auto_is_provisional_without_inventing_output(hass: HomeAssistant) -> None:
-    coordinator, mqtt, _ = _setup(hass)
+    coordinator, mqtt, _ = _setup(hass, model="VSCTLE42A")
     fan = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
@@ -495,7 +495,7 @@ async def test_mode_only_auto_is_provisional_without_inventing_output(hass: Home
         assert fan.percentage == 0
         assert coordinator._confirmed_manual_facts[("light-0", "dFan")]["mode"] == 0
         token = mqtt.published[-1][1]["clientToken"]
-        assert mqtt.published[-1][1]["state"] == {"desired": {"dFan": {"mode": 1}}}
+        assert mqtt.published[-1][1]["state"] == {"desired": {"dFan": {"mode": 2}}}
         await _receive(coordinator, "thing-0", "update/rejected", {"clientToken": token, "code": 403})
         assert fan.preset_mode == "manual" and not fan.is_on and fan.percentage == 0
     finally:
@@ -559,7 +559,7 @@ async def test_e42a_cycle_uses_token_pending_rejection_and_latest_intent(hass: H
 
 
 async def test_mode_only_auto_supersedes_old_off_level_without_faking_output(hass: HomeAssistant) -> None:
-    coordinator, mqtt, _ = _setup(hass)
+    coordinator, mqtt, _ = _setup(hass, model="VSCTLE42A")
     duct = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
@@ -580,7 +580,7 @@ async def test_mode_only_auto_supersedes_old_off_level_without_faking_output(has
         assert duct.percentage == 60  # Mode-only command uses the genuine report.
         assert ("light-0", "dFan", "level") not in coordinator._pending_fields
         assert ("light-0", "dFan", "mode") in coordinator._pending_fields
-        assert mqtt.published[-1][1]["state"] == {"desired": {"dFan": {"mode": 1}}}
+        assert mqtt.published[-1][1]["state"] == {"desired": {"dFan": {"mode": 2}}}
 
         await _receive(coordinator, "thing-0", "update/rejected", {
             "clientToken": older_token, "code": 409,
@@ -588,12 +588,12 @@ async def test_mode_only_auto_supersedes_old_off_level_without_faking_output(has
         assert duct.preset_mode == "auto" and duct.percentage == 60
         await _receive(coordinator, "thing-0", "update/accepted", {
             "clientToken": latest_token, "version": 102,
-            "state": {"desired": {"dFan": {"mode": 1}}},
+            "state": {"desired": {"dFan": {"mode": 2}}},
             "metadata": {"desired": {"dFan": {"mode": {"timestamp": 1010}}}},
         })
         assert ("light-0", "dFan", "mode") in coordinator._pending_fields
         await _receive(coordinator, "thing-0", "update/accepted", {
-            "version": 103, "state": {"reported": {"dFan": {"mode": 1}}},
+            "version": 103, "state": {"reported": {"dFan": {"mode": 2}}},
             "metadata": {"reported": {"dFan": {"mode": {"timestamp": 1011}}}},
         })
         assert coordinator._pending_fields == {}
@@ -607,7 +607,7 @@ async def test_mode_only_auto_supersedes_old_off_level_without_faking_output(has
 async def test_mode_only_auto_rolls_back_to_real_mode(
     hass: HomeAssistant, outcome: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    coordinator, mqtt, _ = _setup(hass)
+    coordinator, mqtt, _ = _setup(hass, model="VSCTLE42A")
     duct = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
@@ -644,12 +644,12 @@ async def test_mode_only_auto_rolls_back_to_real_mode(
 
 
 async def test_optimistic_off_mode_does_not_grant_manual_restore(hass: HomeAssistant) -> None:
-    coordinator, _, _ = _setup(hass)
+    coordinator, _, _ = _setup(hass, model="VSCTLE42A")
     duct = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
             "version": 100,
-            "state": {"reported": {"dFan": {"mode": 1, "lv": 0, "inPlan": 0}}},
+            "state": {"reported": {"dFan": {"mode": 2, "lv": 0, "inPlan": 0}}},
             "metadata": {"reported": {"dFan": {
                 "mode": {"timestamp": 1000}, "lv": {"timestamp": 1000},
             }}},
@@ -670,11 +670,11 @@ async def test_optimistic_off_mode_does_not_grant_manual_restore(hass: HomeAssis
 async def test_duct_auto_off_rolls_back_both_fields_without_retry(
     hass: HomeAssistant, outcome: str,
 ) -> None:
-    coordinator, mqtt, _ = _setup(hass)
+    coordinator, mqtt, _ = _setup(hass, model="VSCTLE42A")
     duct = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
-            "version": 100, "state": {"reported": {"dFan": {"mode": 1, "lv": 70}}},
+            "version": 100, "state": {"reported": {"dFan": {"mode": 2, "lv": 70}}},
             "metadata": {"reported": {"dFan": {
                 "mode": {"timestamp": 1000}, "lv": {"timestamp": 1000},
             }}},
@@ -704,11 +704,11 @@ async def test_duct_auto_off_rolls_back_both_fields_without_retry(
 
 
 async def test_duct_manual_preset_uses_reported_level_without_speed_write(hass: HomeAssistant) -> None:
-    coordinator, mqtt, _ = _setup(hass)
+    coordinator, mqtt, _ = _setup(hass, model="VSCTLE42A")
     duct = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
-            "version": 100, "state": {"reported": {"dFan": {"mode": 1, "lv": 70}}},
+            "version": 100, "state": {"reported": {"dFan": {"mode": 2, "lv": 70}}},
             "metadata": {"reported": {"dFan": {"mode": {"timestamp": 1000}}}},
         })
         await duct.async_set_preset_mode("manual")
@@ -721,7 +721,7 @@ async def test_duct_manual_preset_uses_reported_level_without_speed_write(hass: 
 
 
 async def test_duct_mode_pending_is_isolated_from_light_and_other_controller(hass: HomeAssistant) -> None:
-    coordinator, mqtt, lights = _setup(hass, count=2)
+    coordinator, mqtt, lights = _setup(hass, count=2, model="VSCTLE42A")
     first = VivosunDuctFanEntity(coordinator, "light-0")
     second = VivosunDuctFanEntity(coordinator, "light-1")
     try:
@@ -850,19 +850,19 @@ async def test_e42a_reported_output_and_mode_survive_sparse_manual_updates(hass:
 
 
 async def test_duct_manual_only_report_never_establishes_actual_output(hass: HomeAssistant) -> None:
-    coordinator, _, _ = _setup(hass)
+    coordinator, _, _ = _setup(hass, model="VSCTLE42A")
     fan = VivosunDuctFanEntity(coordinator, "light-0")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
             "version": 100,
-            "state": {"desired": {"dFan": {"mode": 1, "lv": 70, "manu": {"lv": 70}}}},
+            "state": {"desired": {"dFan": {"mode": 2, "lv": 70, "manu": {"lv": 70}}}},
         })
         assert fan.percentage is None
         assert fan.preset_mode is None
 
         await _receive(coordinator, "thing-0", "update/accepted", {
             "version": 101,
-            "state": {"reported": {"dFan": {"mode": 1, "manu": {"lv": 35}}}},
+            "state": {"reported": {"dFan": {"mode": 2, "manu": {"lv": 35}}}},
             "metadata": {"reported": {"dFan": {
                 "mode": {"timestamp": 1000}, "manu": {"lv": {"timestamp": 1000}},
             }}},
@@ -882,13 +882,13 @@ async def test_duct_manual_only_report_never_establishes_actual_output(hass: Hom
 
 
 async def test_duct_stored_manual_only_does_not_confirm_pending_actual_output(hass: HomeAssistant) -> None:
-    coordinator, mqtt, _ = _setup(hass)
+    coordinator, mqtt, _ = _setup(hass, model="VSCTLE42A")
     fan = VivosunDuctFanEntity(coordinator, "light-0")
     key = ("light-0", "dFan", "level")
     try:
         await _receive(coordinator, "thing-0", "get/accepted", {
             "version": 100,
-            "state": {"reported": {"dFan": {"lv": 30, "mode": 1, "manu": {"lv": 35}}}},
+            "state": {"reported": {"dFan": {"lv": 30, "mode": 2, "manu": {"lv": 35}}}},
             "metadata": {"reported": {"dFan": {
                 "lv": {"timestamp": 1000}, "mode": {"timestamp": 1000},
                 "manu": {"lv": {"timestamp": 1000}},

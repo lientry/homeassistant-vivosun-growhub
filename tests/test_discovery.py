@@ -13,9 +13,10 @@ from homeassistant.helpers.entity_platform import EntityPlatform
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
+from custom_components.vivosun_growhub.devices import model_from_client_id
 from custom_components.vivosun_growhub.discovery import watch_devices, watch_gardens
 from custom_components.vivosun_growhub.gardens import Garden, GardenInventory
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 
 if TYPE_CHECKING:
     from collections.abc import Callable

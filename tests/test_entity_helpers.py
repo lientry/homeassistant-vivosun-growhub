@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from custom_components.vivosun_growhub.devices import model_from_client_id
 from custom_components.vivosun_growhub.entity_helpers import build_device_info, is_entity_available
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 
 if TYPE_CHECKING:
     from homeassistant.helpers.device_registry import DeviceInfo as HADeviceInfo

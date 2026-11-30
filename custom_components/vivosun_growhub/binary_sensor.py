@@ -12,6 +12,7 @@ from .coordinator import VivosunCoordinator
 from .devices import MODEL_H05
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
+from .x42 import watch_accessory
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -44,6 +45,9 @@ async def async_setup_entry(
         return entities
 
     watch_devices(entry, coordinator, async_add_entities, factory)
+    watch_accessory(entry, coordinator, async_add_entities, "hmdf", lambda device_id: [
+        VivosunLowWaterBinarySensorEntity(coordinator, device_id, paired=True),
+    ])
 
 
 class VivosunConnectionBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], BinarySensorEntity):  # type: ignore[misc]
@@ -86,13 +90,16 @@ class VivosunLowWaterBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], B
     _attr_name = "Low Water"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
 
-    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str, *, paired: bool = False) -> None:
         super().__init__(coordinator)
         self._device_id = device_id
+        self._paired = paired
         self._attr_unique_id = f"vivosun_growhub_{device_id}_low_water"
 
     @property
     def available(self) -> bool:
+        if self._paired:
+            return self.coordinator.x42_paired(self._device_id, "hmdf")
         return is_entity_available(self.coordinator, self._device_id)
 
     @property
@@ -101,5 +108,8 @@ class VivosunLowWaterBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], B
 
     @property
     def is_on(self) -> bool | None:
+        if self._paired:
+            raw = self.coordinator.x42_value(self._device_id, ("hmdf", "waterWarn"))
+            return raw == 32 if raw in (0, 32) else None
         warning = shadow_slice(self.coordinator, self._device_id, "hmdf").get("water_warning")
         return warning if isinstance(warning, bool) else None

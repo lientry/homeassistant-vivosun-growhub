@@ -42,7 +42,7 @@ async def test_vgrow_port_registration_preserves_model_and_port_boundaries(hass:
         return DeviceInfo(model.lower(), model, route, model, True, 0, kind)
 
     vgrow, lookalike = device("VSCTLY18"), device("VSCTLY19")
-    a22, seed = device("VSPLUGA22", "a22"), device("VSSBS40", "vseed")
+    a22, seed = device("VSPLUGA22", "outlet"), device("VSSBS40", "vseed")
     coordinator, entities = await _setup_port_reports(hass, vgrow, lookalike, a22, seed)
     assert {entity.unique_id for entity in entities} == {
         *(f"vivosun_growhub_{vgrow.device_id}_{port}" for port in ("usb1", "usb2")),

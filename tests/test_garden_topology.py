@@ -10,9 +10,10 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
+from custom_components.vivosun_growhub.devices import model_from_client_id
 from custom_components.vivosun_growhub.garden_topology import GardenTopology, garden_membership
 from custom_components.vivosun_growhub.gardens import Garden, GardenInventory, GardenMember
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, model_from_client_id
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant

@@ -13,14 +13,22 @@ from homeassistant.helpers.entity_platform import async_get_current_platform
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, MODE_CYCLE, MODE_MANUAL, OPTION_SPECTRUM_CONTROLLERS
-from .controls import control_is_selected, controller_modes, mode_name, require_selected_control, selected_modes
+from .controls import (
+    control_is_selected,
+    controller_modes,
+    mode_name,
+    require_normal_preset,
+    require_selected_control,
+    selected_modes,
+)
 from .coordinator import VivosunCoordinator
-from .devices import MODEL_E25
+from .devices import MODEL_A22, MODEL_E25
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 from .ports import A22_PORTS
 from .shadow import build_light_mode_payload, build_light_spectrum_payload
 from .vseed import STAGES, command, reported_seed, stage_name
+from .x42 import AI_POLICY, is_x42
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -65,13 +73,15 @@ async def async_setup_entry(
     if coordinator is None:
         return
     def factory(device: VivosunDeviceInfo) -> list[SelectEntity]:
-        if device.model_token == "VSPLUGA22":
+        if device.model_token == MODEL_A22:
             return [VivosunA22ModeSelect(coordinator, device.device_id, port) for port in A22_PORTS]
         if device.device_type == "curing_box":
             return [VivosunCureModeSelect(coordinator, device.device_id)]
         if device.device_type == "vseed":
             return [VivosunSeedStageSelect(coordinator, device.device_id)]
         result: list[SelectEntity] = []
+        if is_x42(device):
+            result.append(VivosunX42AILevel(coordinator, device.device_id))
         if selected_modes(coordinator, device.device_id, "light"):
             result.append(VivosunLightModeSelect(coordinator, device.device_id))
         if (control_is_selected(coordinator, device.device_id, "light")
@@ -80,6 +90,35 @@ async def async_setup_entry(
         return result
 
     watch_devices(entry, coordinator, async_add_entities, factory, control_platform=async_get_current_platform())
+
+
+class VivosunX42AILevel(CoordinatorEntity[VivosunCoordinator], SelectEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_name = "AI Level"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_ai_level"
+        self._attr_options = list(AI_POLICY)
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.x42_has(self._device_id, ("algo", "target", "policy"))
+
+    @property
+    def current_option(self) -> str | None:
+        raw = self.coordinator.x42_value(self._device_id, ("algo", "target", "policy"))
+        return next((name for name, value in AI_POLICY.items() if value == raw), None)
+
+    async def async_select_option(self, option: str) -> None:
+        if option not in AI_POLICY:
+            raise ServiceValidationError("Unknown X42 AI level")
+        await self.coordinator.async_set_x42(self._device_id, ("algo", "target", "policy"), AI_POLICY[option])
 
 
 class VivosunLightModeSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity):  # type: ignore[misc]
@@ -118,6 +157,7 @@ class VivosunLightModeSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity
         code = modes.get(option.lower())
         if code is None:
             raise ServiceValidationError("Light program modes are not supported for this controller")
+        require_normal_preset(self.coordinator, self._device_id)
         await self.coordinator.async_publish_shadow_update(
             build_light_mode_payload(code),
             device_id=self._device_id,

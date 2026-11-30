@@ -1,14 +1,17 @@
-"""Shared physical-port reports and confirmed manual power commands."""
+"""Shared physical-port shadow reads and manual power writes."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from .devices import MODEL_A10, MODEL_A22, MODEL_VGROW
+
+PHYSICAL_PORTS = frozenset({"usb1", "usb2", "plug1", "plug2"})
 A10_PORTS = ("plug1",)
 A22_PORTS = ("usb1", "usb2", "plug1", "plug2")
 VGROW_PORTS = ("usb1", "usb2")
-PORTS_BY_MODEL = {"VSPLUGA10": A10_PORTS, "VSPLUGA22": A22_PORTS, "VSCTLY18": VGROW_PORTS}
+PORTS_BY_MODEL = {MODEL_A10: A10_PORTS, MODEL_A22: A22_PORTS, MODEL_VGROW: VGROW_PORTS}
 
 E42AP_CONFIGURED_PORTS = {
     "sgsaDev": "Port A Device",
@@ -40,7 +43,7 @@ class PortReport:
 
 
 def reported_port(raw: object) -> PortReport:
-    """Read actual reported output, even during automatic modes or active plans."""
+    """Read the actual reported output level, even during automatic modes or plans."""
     if not isinstance(raw, Mapping):
         return PortReport(None, None, None, None, False)
     mode = raw.get("mode")
@@ -56,7 +59,7 @@ def reported_port(raw: object) -> PortReport:
 
 
 def build_manual_port_payload(port: str, on: bool) -> dict[str, object]:
-    """Send only the observed manual 0/100 target, without changing mode or type."""
-    if port not in A22_PORTS:
+    """Request captured manual power level without modifying mode or accessory."""
+    if port not in PHYSICAL_PORTS:
         raise ValueError(f"Unknown physical port: {port}")
     return {"state": {"desired": {port: {"manu": {"lv": 100 if on else 0}}}}}

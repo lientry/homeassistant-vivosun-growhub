@@ -19,7 +19,9 @@ from .controls import (
     Control,
     control_is_selected,
     controller_modes,
+    duct_preset_mode,
     mode_name,
+    require_normal_preset,
     require_selected_control,
     selected_modes,
 )
@@ -142,6 +144,10 @@ class _VivosunFanBase(CoordinatorEntity[VivosunCoordinator], FanEntity):  # type
             raise ValueError("Cycle selects a saved program without a manual speed")
 
         if requested_preset is not None:
+            if (requested_preset != "manual" or requested_percentage is not None) and (
+                requested_preset in selected_modes(self.coordinator, self._device_id, self._manual_channel)
+            ):
+                require_normal_preset(self.coordinator, self._device_id)
             if requested_percentage is None and requested_preset != "manual":
                 await self.async_set_preset_mode(requested_preset)
                 return
@@ -299,6 +305,7 @@ class VivosunCirculationFanEntity(_VivosunFanBase):
         require_selected_control(self.coordinator, self._device_id, "cFan")
         modes = selected_modes(self.coordinator, self._device_id, "cFan")
         if preset_mode in modes:
+            require_normal_preset(self.coordinator, self._device_id)
             await self.coordinator.async_publish_shadow_update(
                 {"state": {"desired": {"cFan": {"mode": modes[preset_mode]}}}},
                 device_id=self._device_id,
@@ -350,12 +357,17 @@ class VivosunDuctFanEntity(_VivosunFanBase):
     @property
     def preset_mode(self) -> str | None:
         """Expose only supported commands as selectable presets."""
-        modes = controller_modes(self.coordinator.get_device(self._device_id), "dFan")
-        return mode_name(modes, self._dfan_state().get("mode"))
+        return duct_preset_mode(self.coordinator, self._device_id, self._dfan_state().get("mode"))
 
     @property
     def preset_modes(self) -> list[str]:
         return list(controller_modes(self.coordinator.get_device(self._device_id), "dFan"))
+
+    @property
+    def supported_features(self) -> FanEntityFeature:
+        if not self.preset_modes:
+            return self._attr_supported_features & ~FanEntityFeature.PRESET_MODE
+        return self._attr_supported_features
 
     @property
     def _operation_mode(self) -> str | None:
@@ -410,6 +422,7 @@ class VivosunDuctFanEntity(_VivosunFanBase):
         require_selected_control(self.coordinator, self._device_id, "dFan")
         modes = selected_modes(self.coordinator, self._device_id, "dFan")
         if preset_mode in modes:
+            require_normal_preset(self.coordinator, self._device_id)
             await self.coordinator.async_publish_shadow_update(
                 {"state": {"desired": {"dFan": {"mode": modes[preset_mode]}}}}, device_id=self._device_id
             )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.vivosun_growhub.models import infer_device_type, model_from_client_id
+from custom_components.vivosun_growhub.devices import infer_device_type, model_from_client_id
 
 
 @pytest.mark.parametrize("model", [

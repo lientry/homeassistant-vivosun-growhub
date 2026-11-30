@@ -11,9 +11,11 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .a22 import a22_offset_to_time, a22_time_to_offset
 from .const import DOMAIN
 from .coordinator import VivosunCoordinator
+from .devices import MODEL_A22
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available
 from .ports import A22_PORTS
+from .x42 import is_x42
 
 if TYPE_CHECKING:
     from datetime import time
@@ -32,10 +34,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     if runtime.coordinator is None:
         return
     coordinator = runtime.coordinator
-    watch_devices(entry, coordinator, async_add_entities, lambda device: [
-        VivosunA22CycleStart(coordinator, device.device_id, port)
-        for port in A22_PORTS
-    ] if device.model_token == "VSPLUGA22" else [])
+    watch_devices(entry, coordinator, async_add_entities, lambda device: (
+        [VivosunA22CycleStart(coordinator, device.device_id, port) for port in A22_PORTS]
+        if device.model_token == MODEL_A22 else
+        [VivosunX42LightStart(coordinator, device.device_id)] if is_x42(device) else []
+    ))
+
+
+class VivosunX42LightStart(CoordinatorEntity[VivosunCoordinator], TimeEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_name = "AI Light Start"
+    _attr_icon = "mdi:clock-outline"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_ai_light_start"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.x42_has(self._device_id, ("algo", "target", "lgtTim"))
+
+    @property
+    def native_value(self) -> time | None:
+        raw = self.coordinator.x42_value(self._device_id, ("algo", "target", "lgtTim"))
+        return a22_offset_to_time(raw) if raw is not None and 0 <= raw < 86400 else None
+
+    async def async_set_value(self, value: time) -> None:
+        await self.coordinator.async_set_x42(self._device_id, ("algo", "target", "lgtTim"), a22_time_to_offset(value))
 
 
 class VivosunA22CycleStart(CoordinatorEntity[VivosunCoordinator], TimeEntity):  # type: ignore[misc]

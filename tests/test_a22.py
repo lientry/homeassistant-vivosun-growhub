@@ -10,8 +10,9 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
+from custom_components.vivosun_growhub.devices import infer_device_type
 from custom_components.vivosun_growhub.model_metadata import support_capture_model_metadata
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData, infer_device_type
+from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.ports import build_manual_port_payload, reported_port
 from custom_components.vivosun_growhub.sensor import async_setup_entry as setup_sensors
 from custom_components.vivosun_growhub.shadow import parse_shadow_document
@@ -51,9 +52,9 @@ async def test_a22_actual_ingress_and_physical_port_entities(hass: object) -> No
     from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 
     device = DeviceInfo(
-        "a22-1", "VSPLUGA22", MqttRoute("vivosun-VSPLUGA22-account-a22", "topic/a22"), "GrowHub A22", True, 42, "a22"
+        "a22-1", "VSPLUGA22", MqttRoute("vivosun-VSPLUGA22-account-a22", "topic/a22"), "GrowHub A22", True, 42, "outlet"
     )
-    assert infer_device_type("GrowHub A22", device.model) == "a22"
+    assert infer_device_type("GrowHub A22", device.model) == "outlet"
     coordinator = VivosunCoordinator(hass, object(), email="offline@example.com", password="unused")
     coordinator._devices = [device]
     coordinator._build_topic_maps()
@@ -230,7 +231,7 @@ def test_shadow_port_requires_real_report() -> None:
 
 def test_a22_metadata_is_model_specific() -> None:
     metadata = support_capture_model_metadata("vivosun-VSPLUGA22-acct-id")
-    assert metadata["device_type"] == "a22"
+    assert metadata["device_type"] == "outlet"
     assert metadata["data_upload_groups"][0]["data_keys"] == ["pTemp", "pHumi", "pVpd"]
     assert infer_device_type("Unknown device", "VSCTLE42A") == "controller"
     assert infer_device_type("VSeed", "VSSBS40") == "vseed"

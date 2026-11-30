@@ -10,10 +10,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import time
 
+from .devices import MODEL_A22
 from .ports import A22_PORTS, PortReport, reported_port
 
-_MODEL = "VSPLUGA22"
-_MODES = (0, 1, 2)  # Manual, Cycle, Auto; Recipe is not part of this API.
+_MODES = (0, 1, 2)
 _MAX_DURATION_SECONDS = 86_400
 _TEMP_MIN_C = -40
 _TEMP_MAX_C = 125
@@ -63,7 +63,7 @@ def read_a22_settings(model: str, raw: object) -> A22Settings:
     Sparse messages must be merged only with other genuine reports before use.
     Missing and malformed fields stay unknown, including missing plan flags.
     """
-    if model != _MODEL:
+    if model != MODEL_A22:
         raise ValueError("A22 settings require exact VSPLUGA22 model")
     entry = raw if isinstance(raw, Mapping) else {}
     cycle = entry.get("cycle")
@@ -187,7 +187,7 @@ def _integer(mapping: Mapping[str, object], field: str) -> int | None:
 
 
 def _guard(model: str, port: str, settings: A22Settings, *, fresh: bool) -> None:
-    if model != _MODEL or port not in A22_PORTS:
+    if model != MODEL_A22 or port not in A22_PORTS:
         raise ValueError("A22 settings only apply to VSPLUGA22 physical ports")
     if fresh is not True:
         raise ValueError("A22 write requires fresh genuine reported facts")

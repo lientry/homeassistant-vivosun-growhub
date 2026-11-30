@@ -29,7 +29,7 @@ async def test_light_mode_entity_discovery_is_exact_and_has_stable_identity(
     monkeypatch.setattr("custom_components.vivosun_growhub.select.async_get_current_platform", MagicMock)
     devices = [
         replace(_controller_device(model), model=model)
-        for model in ("VSCTL001", "VSCTLE42A", "VSCTLE42AP", "VSCTLY18", "VSCTLE42A2")
+        for model in ("VSCTL001", "VSCTLE42A", "VSCTLE42AP", "VSCTLY18", "VSCTLE42A2", "VSCTLY19")
     ]
     coordinator = _StubCoordinator(devices)
     entry = MockConfigEntry(domain=DOMAIN, data={}, options={})
@@ -41,11 +41,12 @@ async def test_light_mode_entity_discovery_is_exact_and_has_stable_identity(
         "vivosun_growhub_VSCTL001_light_mode",
         "vivosun_growhub_VSCTLE42A_light_mode",
         "vivosun_growhub_VSCTLE42AP_light_mode",
+        "vivosun_growhub_VSCTLY18_light_mode",
     ]
     assert all(mode.options == ["Manual", "Cycle"] and mode.current_option is None for mode in modes)
 
 
-@pytest.mark.parametrize("model", ["VSCTL001", "VSCTL002", "VSCTLE42A", "VSCTLE42AP"])
+@pytest.mark.parametrize("model", ["VSCTL001", "VSCTL002", "VSCTLE42A", "VSCTLE42AP", "VSCTLY18"])
 async def test_light_and_circulation_modes_are_mode_only_with_reported_authority(
     hass: HomeAssistant, model: str,
 ) -> None:
@@ -163,12 +164,9 @@ async def test_manual_turn_on_starts_stopped_e25_fan(
         await coordinator.async_shutdown()
 
 
-@pytest.mark.parametrize(("model", "auto_code", "cycle_code"), [
-    ("VSCTL001", 1, None), ("VSCTL002", 2, 1), ("VSCTLE42A", 2, 1), ("VSCTLE42AP", 2, 1),
-    ("VSCTLY18", 1, None), ("VSCTLE42AP2", 1, None),
-])
+@pytest.mark.parametrize("model", ["VSCTL001", "VSCTL002", "VSCTLE42A", "VSCTLE42AP", "VSCTLY18"])
 async def test_duct_presets_write_and_confirm_distinct_modes(
-    hass: HomeAssistant, model: str, auto_code: int, cycle_code: int | None,
+    hass: HomeAssistant, model: str,
 ) -> None:
     coordinator, mqtt, _ = _setup(hass)
     thing = f"vivosun-{model}-test"
@@ -185,16 +183,8 @@ async def test_duct_presets_write_and_confirm_distinct_modes(
             "metadata": {"reported": {"dFan": {"mode": {"timestamp": 1000}}}},
         })
         assert duct.preset_mode == "manual"
-        if cycle_code is not None:
-            assert duct.preset_modes == ["manual", "auto", "cycle"]
-        else:
-            assert duct.preset_modes == ["manual", "auto"]
-            with pytest.raises(ValueError):
-                await duct.async_set_preset_mode("cycle")
-            assert not mqtt.published
-        sequence = [("auto", auto_code), ("manual", 0)]
-        if cycle_code is not None:
-            sequence.insert(1, ("cycle", cycle_code))
+        assert duct.preset_modes == ["manual", "auto", "cycle"]
+        sequence = [("auto", 2), ("cycle", 1), ("manual", 0)]
         previous = 0
         previous_preset = "manual"
         for index, (preset, code) in enumerate(sequence):
@@ -236,6 +226,29 @@ async def test_duct_presets_write_and_confirm_distinct_modes(
             })
         await duct.async_turn_off()
         assert mqtt.published[-1][1]["state"] == {"desired": {"dFan": {"mode": 0, "manu": {"lv": 0}}}}
+    finally:
+        await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize("model", ["VSCTLY19", "VSCTLE42AP2", "VSCTLX43"])
+async def test_unknown_controller_has_no_duct_presets_but_retains_output_control(
+    hass: HomeAssistant, model: str,
+) -> None:
+    coordinator, mqtt, _ = _setup(hass, model=model)
+    duct = VivosunDuctFanEntity(coordinator, "light-0")
+    try:
+        await _receive(coordinator, "thing-0", "get/accepted", {
+            "version": 100, "state": {"reported": {"dFan": {"mode": 1, "lv": 50}}},
+        })
+        assert duct.preset_modes == [] and duct.preset_mode is None
+        assert duct.percentage == 40
+        with pytest.raises(ValueError):
+            await duct.async_set_preset_mode("auto")
+        with pytest.raises(ValueError):
+            await duct.async_set_preset_mode("cycle")
+        assert not mqtt.published
+        await duct.async_set_percentage(40)
+        assert mqtt.published[-1][1]["state"] == {"desired": {"dFan": {"mode": 0, "manu": {"lv": 50}}}}
     finally:
         await coordinator.async_shutdown()
 
@@ -298,7 +311,7 @@ async def test_mode_latest_intent_rejection_timeout_and_unsupported_models(hass:
         await coordinator.async_shutdown()
 
     legacy = _StubCoordinator([replace(_controller_device("legacy"),
-                                       model='VSCTLY18')])
+                                       model='VSCTLY19')])
     with pytest.raises(ServiceValidationError):
         await VivosunLightModeSelect(cast("object", legacy), "legacy").async_select_option("Cycle")
     with pytest.raises(ValueError):
