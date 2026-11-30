@@ -687,3 +687,30 @@ async def test_vgrow_dwc_water_sensors_are_model_scoped(hass: HomeAssistant) -> 
     vgrow.data = {"sensors": {_DEV_ID: {}}}
     assert level.native_value is None
     assert temperature.native_value is None
+
+
+@pytest.mark.parametrize(("model", "has_output"), [("VSHTW72", True), ("VSHTW70", True), ("VSHTW50", False)])
+async def test_heater_output_sensor_is_model_scoped(hass: HomeAssistant, model: str, has_output: bool) -> None:
+    coordinator = _StubCoordinator(device_type="heater", client_id=f"vivosun-{model}-acc-dev-1")
+    coordinator.data = {"sensors": {_DEV_ID: {"pTemp": 1648, "heat.lv": 20}}}
+    entry = MockConfigEntry(domain=DOMAIN, title="t", data={})
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(
+        entry_id=entry.entry_id,
+        coordinator=cast("object", coordinator),
+    )
+    added: list[VivosunChannelSensorEntity] = []
+    await async_setup_entry(hass, entry, added.extend)
+    entities = {entity.unique_id: entity for entity in added}
+
+    output = entities.get(f"vivosun_growhub_{_DEV_ID}_heat.lv")
+    assert (output is not None) is has_output
+    assert {f"vivosun_growhub_{_DEV_ID}_{key}" for key in ("pTemp", "pHumi", "pVpd")} <= set(entities)
+    if output is None:
+        return
+    assert output.native_value == 20.0
+    assert output.native_unit_of_measurement == PERCENTAGE
+    assert output.state_class == SensorStateClass.MEASUREMENT
+    coordinator.data = {"sensors": {_DEV_ID: {"heat.lv": 0}}}
+    assert output.native_value == 0.0
+    coordinator.data = {"sensors": {_DEV_ID: {}}}
+    assert output.native_value is None

@@ -10,7 +10,14 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MODE_AUTO, MODE_MANUAL, SENSOR_UNAVAILABLE_SENTINEL, TEMP_SCALE_FACTOR
+from .const import (
+    DOMAIN,
+    MODE_AUTO,
+    MODE_MANUAL,
+    SENSOR_KEY_HEATER_OUTPUT,
+    SENSOR_UNAVAILABLE_SENTINEL,
+    TEMP_SCALE_FACTOR,
+)
 from .coordinator import VivosunCoordinator
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, sensor_slice, shadow_slice
@@ -107,6 +114,12 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
         if self.hvac_mode == HVACMode.OFF:
             return HVACAction.OFF
         if self._uses_state_power():
+            if not self._paired:
+                # ``state`` is power on these heaters, so it cannot tell heating from idle.
+                # The point-log output level (``heat.lv``, % of max, 0 = idle) can (see #69).
+                output = sensor_slice(self.coordinator, self._device_id).get(SENSOR_KEY_HEATER_OUTPUT)
+                if type(output) is int:
+                    return HVACAction.HEATING if output > 0 else HVACAction.IDLE
             return None
         return HVACAction.HEATING if self._heat_value("state") == 1 else HVACAction.IDLE
 

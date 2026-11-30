@@ -28,6 +28,7 @@ from .const import (
     SENSOR_KEY_BOX_TEMP,
     SENSOR_KEY_BOX_VPD,
     SENSOR_KEY_CORE_TEMP,
+    SENSOR_KEY_HEATER_OUTPUT,
     SENSOR_KEY_INSIDE_HUMI,
     SENSOR_KEY_INSIDE_TEMP,
     SENSOR_KEY_INSIDE_VPD,
@@ -430,6 +431,7 @@ class VivosunApiClient:
             SENSOR_KEY_PROBE_VPD,
             SENSOR_KEY_WATER_LEVEL,
             SENSOR_KEY_WATER_TEMP,
+            SENSOR_KEY_HEATER_OUTPUT,
             SENSOR_KEY_CORE_TEMP,
             SENSOR_KEY_RSSI,
         ):

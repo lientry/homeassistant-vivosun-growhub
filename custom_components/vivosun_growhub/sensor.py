@@ -184,6 +184,15 @@ _ALL_SENSOR_DESCRIPTIONS: tuple[VivosunSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
     ),
     VivosunSensorDescription(
+        key="heater_output",
+        name="Heater Output",
+        channel_key="heat.lv",
+        quantity="output_level",
+        icon="mdi:radiator",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+    ),
+    VivosunSensorDescription(
         key="core_temperature",
         name="Core Temperature",
         channel_key="coreTemp",
@@ -665,7 +674,7 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
                 return self._computed_vpd()
             return None
 
-        if self.entity_description.quantity == "signal_strength":
+        if self.entity_description.quantity in ("signal_strength", "output_level"):
             return float(raw_value)
         if self.entity_description.quantity == "relative_light":
             return round((1 - raw_value / S04_LIGHT_MAX) * 100, 2)

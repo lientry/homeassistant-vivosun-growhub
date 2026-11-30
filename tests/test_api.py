@@ -660,6 +660,7 @@ async def test_get_point_log_returns_latest_sensor_snapshot() -> None:
         "pVpd": None,
         "waterLv": None,
         "waterT": None,
+        "heat.lv": None,
         "coreTemp": 3839,
         "rssi": -35,
     }
@@ -1064,3 +1065,34 @@ async def test_inventory_preserves_legacy_type_hints_without_using_route_as_mode
     else:
         assert device.mqtt_route == MqttRoute(client_id, "synthetic/topic")
         assert len(api.capture_devices) == 1
+
+
+async def test_get_point_log_keeps_standalone_heater_output_level() -> None:
+    payload = {
+        "code": 0,
+        "success": True,
+        "message": "success",
+        "data": {"iotDataLogList": [{"pTemp": 1931, "heat.state": 1, "heat.lv": 20, "time": 200}]},
+    }
+    session = cast("aiohttp.ClientSession", _MockSession(responses=[_MockResponse(status=200, payload=payload)]))
+    client = VivosunApiClient(session)
+
+    from custom_components.vivosun_growhub.models import DeviceInfo
+
+    snapshot = await client.get_point_log(
+        _valid_tokens(),
+        DeviceInfo(
+            device_id="device-1",
+            model="VSHTW72",
+            mqtt_route=None,
+            name="Heater",
+            online=True,
+            scene_id=66078,
+            device_type="heater",
+        ),
+        start_time=100,
+        end_time=200,
+    )
+
+    assert snapshot["heat.lv"] == 20
+    assert snapshot["pTemp"] == 1931
