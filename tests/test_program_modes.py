@@ -164,12 +164,9 @@ async def test_manual_turn_on_starts_stopped_e25_fan(
         await coordinator.async_shutdown()
 
 
-@pytest.mark.parametrize(("model", "auto_code", "cycle_code"), [
-    ("VSCTL001", 1, None), ("VSCTL002", 2, 1), ("VSCTLE42A", 2, 1), ("VSCTLE42AP", 2, 1),
-    ("VSCTLY18", 2, 1),
-])
+@pytest.mark.parametrize("model", ["VSCTL001", "VSCTL002", "VSCTLE42A", "VSCTLE42AP", "VSCTLY18"])
 async def test_duct_presets_write_and_confirm_distinct_modes(
-    hass: HomeAssistant, model: str, auto_code: int, cycle_code: int | None,
+    hass: HomeAssistant, model: str,
 ) -> None:
     coordinator, mqtt, _ = _setup(hass)
     thing = f"vivosun-{model}-test"
@@ -186,16 +183,8 @@ async def test_duct_presets_write_and_confirm_distinct_modes(
             "metadata": {"reported": {"dFan": {"mode": {"timestamp": 1000}}}},
         })
         assert duct.preset_mode == "manual"
-        if cycle_code is not None:
-            assert duct.preset_modes == ["manual", "auto", "cycle"]
-        else:
-            assert duct.preset_modes == ["manual", "auto"]
-            with pytest.raises(ValueError):
-                await duct.async_set_preset_mode("cycle")
-            assert not mqtt.published
-        sequence = [("auto", auto_code), ("manual", 0)]
-        if cycle_code is not None:
-            sequence.insert(1, ("cycle", cycle_code))
+        assert duct.preset_modes == ["manual", "auto", "cycle"]
+        sequence = [("auto", 2), ("cycle", 1), ("manual", 0)]
         previous = 0
         previous_preset = "manual"
         for index, (preset, code) in enumerate(sequence):

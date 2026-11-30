@@ -809,7 +809,10 @@ async def test_x42_ble_product_change_requires_new_association(x42: tuple[Vivosu
     assert not mqtt.published
 
 
-async def test_x42_remapped_accessory_rejects_cached_full_read(x42: tuple[VivosunCoordinator, _Mqtt]) -> None:
+@pytest.mark.parametrize("association_timestamp", [1010, None])
+async def test_x42_remapped_accessory_rejects_cached_full_read(
+    x42: tuple[VivosunCoordinator, _Mqtt], association_timestamp: int | None,
+) -> None:
     coordinator, mqtt = x42
     original = _report()
     await _receive(coordinator, "thing-0", "get/accepted", {
@@ -820,7 +823,7 @@ async def test_x42_remapped_accessory_rejects_cached_full_read(x42: tuple[Vivosu
     await _receive(coordinator, "thing-0", "update/documents", {
         "previous": {"version": 100, "state": {"reported": original}},
         "current": {"version": 101, "state": {"reported": remapped},
-                    "metadata": {"reported": {"ble": {"p2": {"stat": {"timestamp": 1010}}}}}},
+                    "metadata": {"reported": {"ble": {"p2": {"stat": {"timestamp": association_timestamp}}}}}},
     })
     assert coordinator.x42_paired("light-0", "heat")
     assert coordinator.x42_value("light-0", ("heat", "state")) is None
@@ -840,6 +843,15 @@ async def test_x42_remapped_accessory_rejects_cached_full_read(x42: tuple[Vivosu
         "version": 104, "state": {"reported": remapped},
         "metadata": {"reported": {"heat": {"state": {"timestamp": 1011}}}},
     })
+    if association_timestamp is None:
+        assert coordinator.x42_value("light-0", ("heat", "state")) is None
+        with pytest.raises(ServiceValidationError):
+            await coordinator.async_set_x42("light-0", ("heat", "state"), 0)
+        assert not mqtt.published
+        await _receive(coordinator, "thing-0", "update/accepted", {
+            "version": 105, "state": {"reported": {"heat": {"state": 1}}},
+            "metadata": {"reported": {"heat": {"state": {"timestamp": 1011}}}},
+        })
     assert coordinator.x42_value("light-0", ("heat", "state")) == 1
     await coordinator.async_set_x42("light-0", ("heat", "state"), 0)
     assert len(mqtt.published) == 1

@@ -346,7 +346,7 @@ async def test_fan_publish_failure_clears_pending_or_confirmed_receipt(
 
 
 @pytest.mark.parametrize(
-    "client_id,auto_code", [("vivosun-VSCTLE42A-test", 2), ("vivosun-VSCTL001-test", 1)],
+    "client_id,auto_code", [("vivosun-VSCTLE42A-test", 2), ("vivosun-VSCTL001-test", 2)],
 )
 @pytest.mark.parametrize("reported_level", [0, 70], ids=["auto-zero", "auto-positive"])
 async def test_native_ha_auto_toggle_off_projects_mode_and_level_before_report(

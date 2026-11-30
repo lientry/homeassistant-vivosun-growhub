@@ -309,8 +309,8 @@ async def test_duct_fan_auto_turn_on_requires_supported_model() -> None:
         ("VSCTLE42A", 99, None, None),
         ("VSCTLE42A", None, None, None),
         ("VSCTL001", 0, "manual", "manual"),
-        ("VSCTL001", 1, "auto", "auto"),
-        ("VSCTL001", 2, None, None),
+        ("VSCTL001", 1, "cycle", "cycle"),
+        ("VSCTL001", 2, "auto", "auto"),
         ("VSCTL001", 99, None, None),
         ("VSCTL001", None, None, None),
         ("VSCTL002", 1, "cycle", "cycle"),
@@ -341,9 +341,8 @@ async def test_duct_reported_operation_is_model_specific_and_read_only(
 
     assert fan.extra_state_attributes["operation_mode"] == operation
     assert fan.preset_mode == preset
-    programs = model in ("VSCTL002", "VSCTLE42A", "VSCTLE42AP", "VSCTLY18")
-    assert fan.preset_modes == (["manual", "auto", "cycle"] if programs
-                                else ["manual", "auto"] if model == "VSCTL001" else [])
+    programs = model in ("VSCTL001", "VSCTL002", "VSCTLE42A", "VSCTLE42AP", "VSCTLY18")
+    assert fan.preset_modes == (["manual", "auto", "cycle"] if programs else [])
     if operation == "auto":
         assert fan.is_on
     if programs:

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Literal
 
 from homeassistant.exceptions import ServiceValidationError
 
-from .const import DFAN_AUTO_MODE, MODE_AUTO, MODE_CYCLE, MODE_MANUAL
+from .const import DFAN_AUTO_MODE, MODE_CYCLE, MODE_MANUAL
 from .devices import MODEL_E25, MODEL_E42, MODEL_E42A, MODEL_E42AP, MODEL_VGROW, MODEL_X42
 
 if TYPE_CHECKING:
@@ -19,7 +19,6 @@ Control = Literal["light", "cFan", "dFan"]
 
 _PROGRAM_MODELS = frozenset({MODEL_E42, MODEL_E25, MODEL_E42A, MODEL_E42AP, MODEL_VGROW, MODEL_X42})
 _MANUAL_CYCLE = {"manual": MODE_MANUAL, "cycle": MODE_CYCLE}
-_DUCT_LEGACY = {"manual": MODE_MANUAL, "auto": MODE_AUTO}
 _DUCT_PROGRAM = {"manual": MODE_MANUAL, "auto": DFAN_AUTO_MODE, "cycle": MODE_CYCLE}
 
 # VSCTL002 Port1 metadata: one selected accessory may expose two terminals.
@@ -52,8 +51,6 @@ def control_is_selected(coordinator: VivosunCoordinator, device_id: str, control
 def controller_modes(device: DeviceInfo | None, control: Control) -> Mapping[str, int]:
     if device is None or device.device_type != "controller" or device.model_token not in _PROGRAM_MODELS:
         return {}
-    if control == "dFan" and device.model_token == MODEL_E42:
-        return _DUCT_LEGACY
     return _DUCT_PROGRAM if control == "dFan" else _MANUAL_CYCLE
 
 
