@@ -28,18 +28,24 @@ Each garden in the Vivosun app appears as a native Home Assistant service device
 
 | Device | Controls | Sensors |
 | --- | --- | --- |
-| GrowHub E42, E42A, E25 | Grow light brightness, circulation and duct fans, fan presets, spectrum, oscillation | Temperature, humidity, VPD and connection |
-| GrowHub E42A+ | Grow light brightness, circulation and duct fans, fan presets, spectrum, oscillation | Temperature, humidity, VPD, CO₂, Light and connection |
-| GrowHub A10 | One AC outlet | Connection |
-| AeroLab THB1 | None | Temperature, humidity, VPD, battery and Bluetooth signal strength |
+| GrowHub E42, E42A | Grow light, circulation and duct fans, saved programs | Probe and built-in temperature, humidity and VPD |
+| GrowHub E42A+ | Grow light, circulation and duct fans, saved programs | Probe and built-in climate, probe CO₂ and relative light, configured ports |
+| GrowHub E25 | Light and fan controls and saved programs based on USB port configuration | Configured USB port and connection |
+| GrowHub X42 | Grow light and fan presets, AI mode and level, day/night targets, lighting settings, paired W70 and H05 controls | Probe and built-in climate, AI VPD targets, paired accessory output and low-water warning |
+| GrowHub A10 | One AC outlet with manual on/off | Connection |
 | GrowHub A22 | Two USB and two AC outputs with Manual, Cycle and temperature/humidity Auto settings | Probe temperature, humidity and VPD |
-| VGrow | Grow light, fans, spectrum and two USB outputs | Temperature, humidity, VPD, DWC water level and temperature |
+| AeroLab THB1 | None | Temperature, humidity, VPD, raw battery reading and Bluetooth signal strength when reported |
+| VGrow | Grow light and fan presets, two USB outputs | Temperature, humidity, VPD, DWC water level and temperature |
 | VSeed S40 | Growth stage, Quick Irrigation, stage temperature, humidity, light and irrigation settings | Root and dome temperature, dome humidity, VPD and current light intensity |
 | VCure C80 | Built-in programs, privacy glass, interior light and door lock | Inside and outside temperature, humidity and VPD |
-| AeroStream humidifiers | Power, manual/auto mode and target humidity | Probe temperature, humidity, VPD and water level |
+| AeroStream H05 | Power, manual/auto mode and target humidity | Probe climate and Low Water instead of water level |
+| Other supported AeroStream humidifiers | Power, manual/auto mode and target humidity | Probe climate and water level |
+| AeroFlux W70, W72 | Power and target temperature | Probe temperature, humidity and VPD when reported |
 | AeroLush C08 | Power, cooling and target temperature | Probe temperature, humidity and VPD |
 | AeroDrain dehumidifiers | Power and target humidity | Probe temperature, humidity and VPD |
 | GrowCam | Local video stream | None |
+
+Enable spectrum presets and circulation-fan oscillation in integration options for controllers with compatible equipment.
 
 ## Support
 
