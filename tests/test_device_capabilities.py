@@ -244,7 +244,7 @@ async def test_thb1_inventory_point_log_and_availability_without_mqtt(hass: Home
         entity = entities[key]
         assert (entity.name, entity.native_value, entity.native_unit_of_measurement) == reading
         assert entity.available
-        assert entity.device_info["identifiers"] == {(DOMAIN, "thb1-real-id")}
+        assert entity.device_info.identifiers == {(DOMAIN, "thb1-real-id")}
 
     renamed = coordinator._api._parse_device_entry({**raw, "name": "New Name"}, category_key="GROW", index=3)
     assert renamed is not None

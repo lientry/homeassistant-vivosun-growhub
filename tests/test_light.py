@@ -130,7 +130,7 @@ async def test_light_state_mapping_and_availability() -> None:
     assert entity.brightness == 128
     assert entity.extra_state_attributes == {"operation_mode": "manual", "spectrum": 20}
     assert entity.available is True
-    assert entity.device_info["model"] == "VSCTLE42A"
+    assert entity.device_info.model == "VSCTLE42A"
 
     coordinator.is_mqtt_connected = False
     assert entity.available is False

@@ -38,10 +38,10 @@ def test_build_device_info_uses_domain_identifier_and_model_token() -> None:
     coordinator = _CoordinatorStub(client_id="vivosun-VSCTLE42A-user-device")
     info: HADeviceInfo = build_device_info(coordinator, "device-1")
 
-    assert ("vivosun_growhub", "device-1") in info["identifiers"]
-    assert info["name"] == "GrowHub"
-    assert info["manufacturer"] == "VIVOSUN"
-    assert info["model"] == "VSCTLE42A"
+    assert ("vivosun_growhub", "device-1") in info.identifiers
+    assert info.name == "GrowHub"
+    assert info.manufacturer == "VIVOSUN"
+    assert info.model == "VSCTLE42A"
 
 
 @pytest.mark.parametrize("client_id", ["singletoken", "vivosun-device-1"])
@@ -49,8 +49,8 @@ def test_build_device_info_keeps_unknown_model_empty_and_identity_stable(client_
     coordinator = _CoordinatorStub(client_id=client_id)
     info: HADeviceInfo = build_device_info(coordinator, "device-1")
 
-    assert info["model"] == ""
-    assert info["identifiers"] == {("vivosun_growhub", "device-1")}
+    assert info.model == ""
+    assert info.identifiers == {("vivosun_growhub", "device-1")}
 
 
 def test_is_entity_available_false_when_mqtt_disconnected() -> None:

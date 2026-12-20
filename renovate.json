@@ -1,0 +1,34 @@
+{
+  "automerge": false,
+  "enabledManagers": [
+    "github-actions",
+    "homeassistant-manifest",
+    "pip_requirements"
+  ],
+  "packageRules": [
+    {
+      "matchFileNames": [
+        ".github/requirements-minimum.txt"
+      ],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": [
+        "homeassistant",
+        "pytest-homeassistant"
+      ],
+      "groupName": "Home Assistant test environment",
+      "minimumGroupSize": 2
+    },
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchPackageNames": [
+        "python",
+        "ubuntu"
+      ],
+      "enabled": false
+    }
+  ]
+}

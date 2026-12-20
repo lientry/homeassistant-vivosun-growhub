@@ -123,7 +123,7 @@ async def test_climate_state_mapping_in_celsius() -> None:
     assert entity.preset_mode == "auto"
     assert entity.extra_state_attributes == {"level": 7}
     assert entity.available is True
-    assert entity.device_info.get("model") == "VSHEATW70"
+    assert entity.device_info.model == "VSHEATW70"
 
 
 async def test_climate_stored_unit_preference_does_not_change_native_temperatures() -> None:

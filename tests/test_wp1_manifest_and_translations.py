@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from importlib.metadata import version
 from pathlib import Path
+
+from packaging.version import Version
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 HACS_PATH = BASE_DIR / "hacs.json"
@@ -36,7 +39,10 @@ def test_manifest_matches_wp1_requirements() -> None:
     assert manifest["documentation"] == "https://github.com/lientry/homeassistant-vivosun-growhub"
     assert manifest["issue_tracker"] == "https://github.com/lientry/homeassistant-vivosun-growhub/issues"
     assert manifest["config_flow"] is True
-    assert manifest["requirements"] == ["websockets>=13.1"]
+    (requirement,) = manifest["requirements"]
+    package, minimum = requirement.split(">=")
+    assert package == "websockets"
+    assert Version("13.1") <= Version(minimum) <= Version(version(package))
     assert manifest["dependencies"] == []
     codeowners = manifest["codeowners"]
     assert isinstance(codeowners, list)
@@ -78,5 +84,7 @@ def test_marketplace_declares_real_november_minimum() -> None:
     assert hacs["homeassistant"] == "2026.11.0"
     assert pyproject["project"]["requires-python"] == ">=3.14.2"
     workflow = (BASE_DIR / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert '"homeassistant==2026.11.0"' in workflow
-    assert '"pytest-homeassistant==2026.11.0"' in workflow
+    assert ".github/requirements-minimum.txt" in workflow
+    pins = (BASE_DIR / ".github" / "requirements-minimum.txt").read_text(encoding="utf-8").splitlines()
+    for package in ("homeassistant", "pytest-homeassistant"):
+        assert f"{package}=={hacs['homeassistant']}" in pins

@@ -89,7 +89,7 @@ async def test_low_water_binary_sensor_is_h05_only(hass: HomeAssistant, model: s
     low_water = added[1]
     assert low_water.name == "Low Water"
     assert low_water.device_class == BinarySensorDeviceClass.PROBLEM
-    assert low_water.device_info["identifiers"] == {(DOMAIN, _DEV_ID)}
+    assert low_water.device_info.identifiers == {(DOMAIN, _DEV_ID)}
 
     for hmdf, expected in (({"mode": 2}, None), ({"waterWarn": 1}, True), ({"waterWarn": 0}, False)):
         coordinator.data = {
