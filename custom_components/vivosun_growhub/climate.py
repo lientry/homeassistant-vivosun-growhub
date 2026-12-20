@@ -118,7 +118,7 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
                 # ``state`` is power on these heaters, so it cannot tell heating from idle.
                 # The point-log output level (``heat.lv``, % of max, 0 = idle) can (see #69).
                 output = sensor_slice(self.coordinator, self._device_id).get(SENSOR_KEY_HEATER_OUTPUT)
-                if type(output) is int:
+                if type(output) is int and 0 <= output <= 100:
                     return HVACAction.HEATING if output > 0 else HVACAction.IDLE
             return None
         return HVACAction.HEATING if self._heat_value("state") == 1 else HVACAction.IDLE

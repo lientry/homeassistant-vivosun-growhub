@@ -8,8 +8,10 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.components.climate.const import HVACAction
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.vivosun_growhub.climate import VivosunHeaterClimateEntity
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.devices import normalize_climate
@@ -48,6 +50,8 @@ _CONTROLLER = (*_INSIDE, *_OUTSIDE, "coreTemp", "rssi")
     ("VSHMD", "Humidifier", "humidifier", (*_PROBE, "waterLv", "coreTemp")),
     ("VSHUMH09", "Device", "humidifier", (*_PROBE, "waterLv", "coreTemp")),
     ("VSHT", "Heater", "heater", _PROBE),
+    ("VSHTW70", "Heater", "heater", (*_PROBE, "heat.lv")),
+    ("VSHTW72", "Heater", "heater", (*_PROBE, "heat.lv")),
     ("VSCBC80", "Device", "curing_box", (*_OUTSIDE, *_PROBE, "coreTemp", "rssi")),
     ("OTHER", "Dehumidifier", "dehumidifier", _PROBE),
     ("OTHER", "AeroStream", "humidifier", (*_PROBE, "waterLv", "coreTemp")),
@@ -94,6 +98,70 @@ async def test_discovered_sensor_contract(
             "outVpd": "Built-in VPD",
         }
     await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize(("model", "key", "levels"), [
+    ("VSHTW72", "heat.lv", [0, 26, 30, 0]),
+    ("VSHTW70", "heat.lv", [20, 0]),
+])
+async def test_recipe_output_requires_current_rest_samples(
+    hass: HomeAssistant, model: str, key: str, levels: list[int],
+) -> None:
+    coordinator = VivosunCoordinator(hass, object(), email="test", password="test")
+    device = coordinator._api._parse_device_entry({
+        "deviceId": "dev", "name": model, "clientId": f"synthetic-{model}-1",
+        "topicPrefix": "test/1", "onlineStatus": 1, "scene": {"sceneId": 12},
+    }, category_key="GROW", index=0)
+    assert device is not None
+    coordinator._all_devices = coordinator._devices = [device]
+    coordinator._tokens = AuthTokens("a", "b", "c", "d")
+    coordinator._mqtt_client = MagicMock(is_connected=True, disconnect=AsyncMock())
+    coordinator._shadow_states["dev"] = {
+        "heat": {"state": 1, "level": 80},
+    }
+    entry = MockConfigEntry(domain=DOMAIN, title="test", data={})
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry.entry_id, coordinator)
+    added: list[SensorEntity] = []
+    await async_setup_entry(hass, entry, added.extend)
+    output = next(entity for entity in added if entity.unique_id == f"vivosun_growhub_dev_{key}")
+    heater = VivosunHeaterClimateEntity(coordinator, entry, "dev") if key == "heat.lv" else None
+    request = coordinator._api._request_json = AsyncMock()
+    now = int(datetime.now(tz=UTC).timestamp())
+
+    async def poll(*rows: dict[str, object]) -> None:
+        request.return_value = {"iotDataLogList": list(rows)}
+        await coordinator._refresh_point_log()
+        coordinator.data = coordinator._build_state_snapshot()
+
+    try:
+        for i, level in enumerate(levels):
+            await poll({"time": now - 60 + i, key: level}, {"time": now - 100, key: 99})
+            assert output.available and output.native_value == level and output.native_unit_of_measurement == "%"
+            if heater:
+                assert heater.hvac_action == (HVACAction.HEATING if level else HVACAction.IDLE)
+        await poll({"time": now - 120, key: 90})
+        assert output.native_value == 0
+        await poll({"time": now, key: 30})
+        with patch("custom_components.vivosun_growhub.coordinator.datetime") as clock:
+            clock.now.return_value = datetime.fromtimestamp(now + 181, tz=UTC)
+            coordinator.data = coordinator._build_state_snapshot()
+            assert not output.available and output.native_value is None
+            if heater:
+                assert heater.hvac_action is None
+        for rows in ([], [{"time": now}], [{key: 30}], [{"time": now + 60, key: 30}],
+                     [{"time": now, key: True}], [{"time": now, key: 101}], [{"time": now, key: -1}]):
+            await poll({"time": now, key: 30})
+            assert output.native_value == 30
+            await poll(*rows)
+            assert not output.available and output.native_value is None
+            if heater:
+                assert heater.hvac_action is None
+        await poll({"time": now, key: 30, "pTemp": 2110})
+        request.side_effect = VivosunResponseError("unavailable")
+        await poll()
+        assert not output.available and sensor_slice(coordinator, "dev")["pTemp"] == 2110
+    finally:
+        await coordinator.async_shutdown()
 
 
 @pytest.mark.parametrize("transport", ["rest", "mqtt"])

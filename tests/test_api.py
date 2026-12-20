@@ -660,7 +660,6 @@ async def test_get_point_log_returns_latest_sensor_snapshot() -> None:
         "pVpd": None,
         "waterLv": None,
         "waterT": None,
-        "heat.lv": None,
         "coreTemp": 3839,
         "rssi": -35,
     }

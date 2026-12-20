@@ -40,6 +40,10 @@ MODEL_THB1 = "VSTHB1"
 MODEL_W70 = "VSHTW70"
 MODEL_W72 = "VSHTW72"
 STATE_HEATER_MODELS = frozenset({MODEL_W70, MODEL_W72})
+OUTPUT_KEYS = {
+    MODEL_W70: SENSOR_KEY_HEATER_OUTPUT,
+    MODEL_W72: SENSOR_KEY_HEATER_OUTPUT,
+}
 THB1_GROUP = 6
 S04_LIGHT_MAX = 4096
 S04_REPORTED_KEYS = frozenset({"pCo2", "pLgt"})
@@ -73,8 +77,6 @@ _SENSORS_BY_MODEL = {
     MODEL_E25: _DIAGNOSTICS,
     MODEL_H05: _SENSORS_BY_TYPE["humidifier"] - {SENSOR_KEY_WATER_LEVEL},
     MODEL_THB1: _PROBE | _BUILTIN | {"bat", "brssi"},
-    MODEL_W70: _PROBE | {SENSOR_KEY_HEATER_OUTPUT},
-    MODEL_W72: _PROBE | {SENSOR_KEY_HEATER_OUTPUT},
 }
 
 
@@ -143,7 +145,8 @@ def normalize_climate(
 
 
 def sensor_keys(device_type: str, model_token: str) -> frozenset[str]:
-    return _SENSORS_BY_MODEL.get(model_token, _SENSORS_BY_TYPE.get(device_type, frozenset()))
+    keys = _SENSORS_BY_MODEL.get(model_token, _SENSORS_BY_TYPE.get(device_type, frozenset()))
+    return keys | {OUTPUT_KEYS[model_token]} if model_token in OUTPUT_KEYS else keys
 
 
 def infer_device_type(name: str, model: str = "", *, client_id: str = "") -> str:
