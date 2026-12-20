@@ -185,7 +185,9 @@ async def test_native_platforms_include_all_ports_without_vgrow_port_controls(
             "vivosun_growhub_vgrow-1_light_mode",
         ]
         assert len({item.unique_id for item in (*selects, *numbers, *times)}) == 33
-        assert len({str(item.device_info["identifiers"]) for item in (*selects, *numbers, *times)}) == 2
+        for item in (*selects, *numbers, *times):
+            owner = "vgrow-1" if item.unique_id == "vivosun_growhub_vgrow-1_light_mode" else "a22-1"
+            assert item.device_info.identifiers == {(DOMAIN, owner)}
     finally:
         await coordinator.async_shutdown()
 

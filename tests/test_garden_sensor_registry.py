@@ -7,6 +7,7 @@ import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING, cast
 
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import EntityPlatform
@@ -131,7 +132,8 @@ async def test_real_ha_registry_garden_ownership_dynamic_schedules_and_reload(ha
         assert registry.async_get_entity_id(
             "sensor", DOMAIN, "vivosun_growhub_controller-b_plan_stage",
         ) is None
-        devices_registry.async_update_device(g10.id, name_by_user="Tent A", area_id="living_room")
+        room = ar.async_get(hass).async_create("Grow Room")
+        devices_registry.async_update_device(g10.id, name_by_user="Tent A", area_id=room.id)
 
         # One member moves in the app; its physical entity ID stays unchanged.
         moved = [_device("controller-a", 10), _device("controller-b", 20)]
@@ -207,7 +209,8 @@ async def test_legacy_registry_retirement_is_scoped_idempotent_and_preserves_met
                                                config_entry=entry, device_id=device.id)
             historical.append(row.entity_id)
     customized = historical[0]
-    registry.async_update_entity(customized, name="My stage", area_id="living_room",
+    room = ar.async_get(hass).async_create("Grow Room")
+    registry.async_update_entity(customized, name="My stage", area_id=room.id,
                                  hidden_by=er.RegistryEntryHider.USER,
                                  disabled_by=er.RegistryEntryDisabler.USER)
     outside = registry.async_get_or_create("sensor", DOMAIN, "vivosun_growhub_ctrl-x_plan_stage",
@@ -228,7 +231,7 @@ async def test_legacy_registry_retirement_is_scoped_idempotent_and_preserves_met
     row = registry.async_get(customized)
     assert row is not None
     assert (row.name, row.area_id, row.hidden_by, row.disabled_by) == (
-        "My stage", "living_room", er.RegistryEntryHider.USER, er.RegistryEntryDisabler.USER)
+        "My stage", room.id, er.RegistryEntryHider.USER, er.RegistryEntryDisabler.USER)
     for original in (outside, physical, misleading, no_device):
         assert registry.async_get(original.entity_id) == original
 

@@ -146,7 +146,7 @@ async def test_humidifier_state_mapping_and_availability() -> None:
     assert entity.mode == "auto"
     assert entity.extra_state_attributes == {"level": 3, "water_warning": False}
     assert entity.available is True
-    assert entity.device_info.get("model") == "VSHMDH19"
+    assert entity.device_info.model == "VSHMDH19"
 
     coordinator.is_mqtt_connected = False
     assert entity.available is False
@@ -207,7 +207,7 @@ async def test_dehumidifier_state_mapping_and_availability() -> None:
     assert entity.target_humidity == 60.0
     assert entity.current_humidity == 51.25
     assert entity.available is True
-    assert entity.device_info.get("model") == "VSDRYD12"
+    assert entity.device_info.model == "VSDRYD12"
 
     coordinator.is_mqtt_connected = False
     assert entity.available is False

@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import DOMAIN
@@ -70,8 +72,10 @@ async def test_native_three_gardens_moves_and_customizations(hass: HomeAssistant
     original_entity_id = entity.entity_id
     original_unique_id = entity.unique_id
     original_device_id = entity.device_id
-    registry.async_update_device(e25.id, name_by_user="My Controller", area_id="living_room", labels={"my-label"})
-    registry.async_update_device(p20.id, name_by_user="My Tent", area_id="living_room")
+    room = ar.async_get(hass).async_create("Grow Room")
+    label = lr.async_get(hass).async_create("My Label")
+    registry.async_update_device(e25.id, name_by_user="My Controller", area_id=room.id, labels={label.label_id})
+    registry.async_update_device(p20.id, name_by_user="My Tent", area_id=room.id)
 
     topology.apply(GardenInventory((_garden(10, "My Garden", "e42a", "e25"),
                                     _garden(20, "Renamed Test"), _garden(30, "Empty Garden"))),
@@ -80,11 +84,11 @@ async def test_native_three_gardens_moves_and_customizations(hass: HomeAssistant
     moved = registry.async_get(e25.id)
     assert moved is not None and p10 is not None
     assert moved.id == e25.id and moved.via_device_id == p10.id
-    assert (moved.name_by_user, moved.area_id, moved.labels) == ("My Controller", "living_room", {"my-label"})
+    assert (moved.name_by_user, moved.area_id, moved.labels) == ("My Controller", room.id, {label.label_id})
     updated_parent = registry.async_get(p20.id)
     assert updated_parent is not None
     assert (updated_parent.name, updated_parent.name_by_user, updated_parent.area_id) == (
-        "Renamed Test", "My Tent", "living_room"
+        "Renamed Test", "My Tent", room.id
     )
     retained_entity = entities.async_get(original_entity_id)
     assert retained_entity is not None
@@ -202,7 +206,8 @@ async def test_topology_uses_entry_scoped_lookup_with_shared_identifier(
     owned = registry.async_get_or_create(config_entry_id=first.entry_id, identifiers={(DOMAIN, "shared")})
     unrelated = registry.async_get_or_create(config_entry_id=second.entry_id, identifiers={(DOMAIN, "shared")})
     assert owned.id != unrelated.id
-    registry.async_update_device(unrelated.id, name_by_user="Other account", area_id="living_room")
+    room = ar.async_get(hass).async_create("Grow Room")
+    registry.async_update_device(unrelated.id, name_by_user="Other account", area_id=room.id)
     before = registry.async_get(unrelated.id)
 
     def deprecated_access(*_args: object, **_kwargs: object) -> None:

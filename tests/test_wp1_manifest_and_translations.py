@@ -78,5 +78,7 @@ def test_marketplace_declares_real_november_minimum() -> None:
     assert hacs["homeassistant"] == "2026.11.0"
     assert pyproject["project"]["requires-python"] == ">=3.14.2"
     workflow = (BASE_DIR / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert '"homeassistant==2026.11.0"' in workflow
-    assert '"pytest-homeassistant==2026.11.0"' in workflow
+    assert ".github/requirements-minimum.txt" in workflow
+    pins = (BASE_DIR / ".github" / "requirements-minimum.txt").read_text(encoding="utf-8").splitlines()
+    for package in ("homeassistant", "pytest-homeassistant"):
+        assert f"{package}=={hacs['homeassistant']}" in pins

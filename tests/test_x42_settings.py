@@ -391,7 +391,7 @@ async def test_x42_paired_accessories_follow_live_association(
     target = numbers["vivosun_growhub_light-0_humidifier_target_humidity"]
     assert heater.hvac_mode == HVACMode.HEAT and heater.hvac_action is None
     assert heater.native_target_temperature == 25
-    assert heater.device_info["identifiers"] == {(DOMAIN, "light-0")}
+    assert heater.device_info.identifiers == {(DOMAIN, "light-0")}
     await coordinator._handle_mqtt_publish("topic/0/channel/app", b'{"bTemp": 2400, "pTemp": 2100}', 1)
     assert heater.native_current_temperature == 21
     sensors = {e.unique_id: e for e in added if isinstance(e, VivosunChannelSensorEntity)}
