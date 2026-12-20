@@ -9,6 +9,7 @@ from .const import (
     SENSOR_KEY_BOX_TEMP,
     SENSOR_KEY_BOX_VPD,
     SENSOR_KEY_CORE_TEMP,
+    SENSOR_KEY_HEATER_OUTPUT,
     SENSOR_KEY_INSIDE_HUMI,
     SENSOR_KEY_INSIDE_TEMP,
     SENSOR_KEY_INSIDE_VPD,
@@ -39,6 +40,10 @@ MODEL_THB1 = "VSTHB1"
 MODEL_W70 = "VSHTW70"
 MODEL_W72 = "VSHTW72"
 STATE_HEATER_MODELS = frozenset({MODEL_W70, MODEL_W72})
+OUTPUT_KEYS = {
+    MODEL_W70: SENSOR_KEY_HEATER_OUTPUT,
+    MODEL_W72: SENSOR_KEY_HEATER_OUTPUT,
+}
 THB1_GROUP = 6
 S04_LIGHT_MAX = 4096
 S04_REPORTED_KEYS = frozenset({"pCo2", "pLgt"})
@@ -50,6 +55,8 @@ _EXACT_MODEL_TYPES: dict[str, str] = {
     "VSSBS40": "vseed",
     "VSACA08": "air_conditioner",
     MODEL_THB1: "aerolab",
+    MODEL_W70: "heater",
+    MODEL_W72: "heater",
 }
 
 _PROBE = frozenset({SENSOR_KEY_PROBE_TEMP, SENSOR_KEY_PROBE_HUMI, SENSOR_KEY_PROBE_VPD})
@@ -140,7 +147,8 @@ def normalize_climate(
 
 
 def sensor_keys(device_type: str, model_token: str) -> frozenset[str]:
-    return _SENSORS_BY_MODEL.get(model_token, _SENSORS_BY_TYPE.get(device_type, frozenset()))
+    keys = _SENSORS_BY_MODEL.get(model_token, _SENSORS_BY_TYPE.get(device_type, frozenset()))
+    return keys | {OUTPUT_KEYS[model_token]} if model_token in OUTPUT_KEYS else keys
 
 
 def infer_device_type(name: str, model: str = "", *, client_id: str = "") -> str:

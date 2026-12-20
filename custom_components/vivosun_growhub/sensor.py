@@ -25,6 +25,7 @@ from .const import (
     DFAN_LEVEL_MAP,
     DOMAIN,
     DWC_WATER_LEVEL_SCALE_FACTOR,
+    SENSOR_KEY_HEATER_OUTPUT,
     SENSOR_UNAVAILABLE_SENTINEL,
     TEMP_SCALE_FACTOR,
     WATER_LEVEL_SCALE_FACTOR,
@@ -180,6 +181,15 @@ _ALL_SENSOR_DESCRIPTIONS: tuple[VivosunSensorDescription, ...] = (
         channel_key="waterLv",
         quantity="water_level",
         icon="mdi:waves-arrow-up",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+    ),
+    VivosunSensorDescription(
+        key="heater_output",
+        name="Heater Output",
+        channel_key=SENSOR_KEY_HEATER_OUTPUT,
+        quantity="output_level",
+        icon="mdi:radiator",
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
     ),
@@ -639,9 +649,11 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
         if self._model == MODEL_THB1:
             device = self.coordinator.get_device(self._device_id)
             return device is not None and device.model_token == MODEL_THB1 and self.native_value is not None
-        return is_entity_available(self.coordinator, self._device_id) and (
-            self.entity_description.channel_key not in S04_REPORTED_KEYS or self.native_value is not None
-        )
+        description = self.entity_description
+        needs_sample = description.channel_key in S04_REPORTED_KEYS or description.quantity == "output_level"
+        if needs_sample and self.native_value is None:
+            return False
+        return is_entity_available(self.coordinator, self._device_id)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -665,7 +677,7 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
                 return self._computed_vpd()
             return None
 
-        if self.entity_description.quantity == "signal_strength":
+        if self.entity_description.quantity in ("signal_strength", "output_level"):
             return float(raw_value)
         if self.entity_description.quantity == "relative_light":
             return round((1 - raw_value / S04_LIGHT_MAX) * 100, 2)

@@ -43,7 +43,7 @@ from .const import (
     SENSOR_UNAVAILABLE_SENTINEL,
     SERVER_PLATFORM,
 )
-from .devices import MODEL_A10, MODEL_THB1, THB1_GROUP, infer_device_type, model_from_client_id
+from .devices import MODEL_A10, MODEL_THB1, OUTPUT_KEYS, THB1_GROUP, infer_device_type, model_from_client_id
 from .encryption import encrypt_request_body
 from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunResponseError
 from .gardens import GardenInventory, GardenPlans, parse_garden_inventory, parse_garden_plans
@@ -365,9 +365,9 @@ class VivosunApiClient:
                 return parse_point_log([], now=end_time)
             return {}
 
-        sample_time: int | None = None
-        latest: Mapping[str, object]
-        if device.device_type == "aerolab":
+        sample: tuple[int, Mapping[str, object]] | None = None
+        output_key = OUTPUT_KEYS.get(device.model_token)
+        if device.device_type == "aerolab" or output_key is not None:
             samples = (
                 (self._optional_int(row, "time", default=0), row)
                 for row in entries if isinstance(row, dict)
@@ -376,11 +376,9 @@ class VivosunApiClient:
                 ((stamp, row) for stamp, row in samples if start_time <= stamp <= end_time and stamp > 0),
                 key=lambda item: item[0], default=None,
             )
-            if sample is None:
+            if sample is None and device.device_type == "aerolab":
                 return {}
-            sample_time, latest = sample
-        else:
-            latest = self._expect_mapping_item(entries[-1], "iotDataLogList[-1]")
+        latest = sample[1] if sample else self._expect_mapping_item(entries[-1], "iotDataLogList[-1]")
         if self._support_capture is not None and self._support_capture.active:
             self._support_capture.record_rest_samples(
                 device.device_id,
@@ -396,7 +394,7 @@ class VivosunApiClient:
             )
         if device.device_type == "vseed":
             return parse_point_log(list(entries), now=end_time)
-        if sample_time is not None:
+        if device.device_type == "aerolab" and sample is not None:
             readings = {
                 key: value if value is not None and low <= value <= high else None
                 for key, (low, high) in {
@@ -413,8 +411,12 @@ class VivosunApiClient:
                  if (value := self._optional_sensor_int(latest, key)) is not None and -127 <= value < 0),
                 None,
             )
-            return {"sample_time": sample_time, **readings}
+            return {"sample_time": sample[0], **readings}
         snapshot: dict[str, int | None] = {}
+        if output_key is not None:
+            level = self._optional_sensor_int(latest, output_key) if sample else None
+            snapshot["output_time"] = sample[0] if sample else None
+            snapshot[output_key] = level if level is not None and 0 <= level <= 100 else None
         for key in (
             SENSOR_KEY_INSIDE_TEMP,
             SENSOR_KEY_INSIDE_HUMI,

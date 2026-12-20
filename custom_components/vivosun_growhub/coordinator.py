@@ -49,6 +49,7 @@ from .devices import (
     MODEL_E42AP,
     MODEL_THB1,
     MODEL_X42,
+    OUTPUT_KEYS,
     S04_LIGHT_MAX,
     S04_REPORTED_KEYS,
     model_from_client_id,
@@ -117,6 +118,7 @@ _RECONNECT_BACKOFF_INITIAL = 1.0
 _RECONNECT_BACKOFF_MAX = 60.0
 _RECONNECT_HEALTH_CHECK_SECONDS = 2.0
 _POINT_LOG_WINDOW_SECONDS = 300
+_OUTPUT_MAX_AGE_SECONDS = 180
 _SHADOW_REFRESH_INTERVAL_SECONDS = 30.0
 _SUPPORT_SHADOW_READ_TIMEOUT = 10.0
 _FIELD_CONFIRMATION_TIMEOUT = 15.0
@@ -2195,20 +2197,26 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     self._sensor_states[device.device_id] = dict(
                         normalize_climate(device.model_token, point_log, transport="rest")
                     )
-                elif point_log:
-                    self._sensor_states.setdefault(device.device_id, {}).update(
-                        normalize_climate(device.model_token, point_log, transport="rest")
-                    )
-            except VivosunResponseError:
-                if thb and self._physical_poll_is_current(device, generation, version):
-                    self._sensor_states.pop(device.device_id, None)
-                continue
-            except Exception:
-                if thb and self._physical_poll_is_current(device, generation, version):
-                    self._sensor_states.pop(device.device_id, None)
-                self._logger.debug(
-                    "Failed to fetch point log for device %s", device.name, exc_info=True
-                )
+                else:
+                    values = normalize_climate(device.model_token, point_log, transport="rest")
+                    readings = self._sensor_states.setdefault(device.device_id, {})
+                    if output_key := OUTPUT_KEYS.get(device.model_token):
+                        stamp = values.get("output_time")
+                        previous = readings.get("output_time")
+                        if type(stamp) is not int:
+                            values.pop("output_time", None)
+                            values[output_key] = None
+                        elif type(previous) is int and start_time <= stamp < previous <= end_time:
+                            continue
+                    readings.update(values)
+            except Exception as err:
+                if self._physical_poll_is_current(device, generation, version):
+                    if thb:
+                        self._sensor_states.pop(device.device_id, None)
+                    elif output_key := OUTPUT_KEYS.get(device.model_token):
+                        self._sensor_states.get(device.device_id, {}).pop(output_key, None)
+                if not isinstance(err, VivosunResponseError):
+                    self._logger.debug("Failed to fetch point log for device %s", device.name, exc_info=True)
 
     def _select_devices(self, devices: list[DeviceInfo]) -> tuple[list[DeviceInfo], list[DeviceInfo]]:
         physical = sorted((device for device in devices if device.device_type != "camera"),
@@ -3433,6 +3441,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 stamp = sensors.get(device.device_id, {}).get("sample_time")
                 if type(stamp) is not int or not now - _POINT_LOG_WINDOW_SECONDS <= stamp <= now:
                     sensors.pop(device.device_id, None)
+            elif output_key := OUTPUT_KEYS.get(device.model_token):
+                readings = sensors.get(device.device_id, {})
+                stamp = readings.get("output_time")
+                if type(stamp) is not int or not now - _OUTPUT_MAX_AGE_SECONDS <= stamp <= now:
+                    readings.pop(output_key, None)
         snapshot: dict[str, object] = {
             "devices": devices_map,
             "shadows": deepcopy(self._shadow_states),

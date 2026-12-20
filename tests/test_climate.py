@@ -422,15 +422,15 @@ _W72_REPORTED_HEAT: dict[str, object] = {
 }
 
 
-def _w72_coordinator(**heat_overrides: object) -> _StubCoordinator:
-    coordinator = _StubCoordinator("VSHTW72")
+def _w72_coordinator(output: int | None = None, model: str = "VSHTW72", **heat_overrides: object) -> _StubCoordinator:
+    coordinator = _StubCoordinator(model)
     parsed = parse_shadow_document(
         {"state": {"reported": {"connected": True, "heat": {**_W72_REPORTED_HEAT, **heat_overrides}}}},
         heater_uses_state_power=True,
     )
     coordinator.data = {
         "shadows": {_DEV_ID: parsed},
-        "sensors": {_DEV_ID: {"pTemp": 1648}},
+        "sensors": {_DEV_ID: {"pTemp": 1648, "heat.lv": output}},
     }
     return coordinator
 
@@ -485,3 +485,12 @@ async def test_heater_without_ttemp_keeps_on_and_target_temp_commands() -> None:
     coordinator.async_publish_shadow_update.assert_awaited_once_with(
         build_heat_target_payload(2350), device_id=_DEV_ID
     )
+
+
+async def test_state_power_heater_action_follows_output_level() -> None:
+    assert _make_entity(_w72_coordinator(output=20)).hvac_action == HVACAction.HEATING
+    assert _make_entity(_w72_coordinator(output=0)).hvac_action == HVACAction.IDLE
+    assert _make_entity(_w72_coordinator(output=None)).hvac_action is None
+    assert _make_entity(_w72_coordinator(output=80, state=0)).hvac_action == HVACAction.OFF
+    assert _make_entity(_w72_coordinator(output=20, model="VSHTW70")).hvac_action == HVACAction.HEATING
+    assert _make_entity(_w72_coordinator(output=0, model="VSHTW70")).hvac_action == HVACAction.IDLE
