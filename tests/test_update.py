@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -10,7 +11,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
@@ -105,6 +106,30 @@ async def test_firmware_diagnostics_without_capture(hass: HomeAssistant, control
     assert first["installed_version"] == "1.4.9" and first["latest_version"] is None
     assert second["latest_version"] == "1.8.5"
     assert request.await_count == 3
+
+
+@pytest.mark.parametrize(("offered", "cached"), [("1.4.9", "1.4.9"), ("1.3.9", None)])
+async def test_firmware_refresh_failure(
+    hass: HomeAssistant, controller: VivosunCoordinator, offered: str, cached: str | None,
+) -> None:
+    controller._async_update_data = AsyncMock(return_value={})
+    request = controller._api.get_firmware_version = AsyncMock(side_effect=[
+        offered, VivosunConnectionError("offline"), "1.3.9",
+    ])
+    await report(controller, 1, "1.3.9")
+    entity, = hass.states.async_all("update")
+    now = datetime.now(UTC)
+    async_fire_time_changed(hass, now + timedelta(days=1, minutes=1), fire_all=True)
+    await hass.async_block_till_done()
+    assert request.await_count == 2
+    assert hass.states.get(entity.entity_id).attributes["latest_version"] == cached
+    entry, = hass.config_entries.async_entries(DOMAIN)
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    assert diagnostics["discovered_devices"][0]["latest_version"] == cached
+    async_fire_time_changed(hass, now + timedelta(days=2, minutes=2), fire_all=True)
+    await hass.async_block_till_done()
+    assert request.await_count == 3
+    assert hass.states.get(entity.entity_id).state == "off"
 
 
 async def test_firmware_change_supersedes_delayed_offer(hass: HomeAssistant, controller: VivosunCoordinator) -> None:

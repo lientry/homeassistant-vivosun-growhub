@@ -524,8 +524,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         """Attach HA registry updates after bootstrap and before platforms load."""
         if self._garden_inventory is not None:
             topology.apply(self._garden_inventory, self._all_devices)
-            for device_id, firmware in self._firmware.items():
-                topology.update_firmware(device_id, firmware.installed)
+        for device in self._devices:
+            if firmware := self._firmware.get(device.device_id):
+                topology.update_firmware(device, firmware.installed)
         self._garden_topology = topology
 
     def async_add_discovery_listener(
@@ -2502,7 +2503,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     body = document.get("current", document)
                     version = body.get("version") if isinstance(body, dict) else None
                     if reported is not None and type(version) is int and version >= 0:
-                        self._record_firmware(device_id, version, reported.get("netVer"))
+                        self._record_firmware(device, version, reported.get("netVer"))
                     if controls is not None:
                         channel, fields = controls
                         changes = (parsed_shadow.pop("heat", None) if channel == "heat"
@@ -3108,18 +3109,18 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             lambda tokens: self._api.get_firmware_version(tokens, device_id, installed)
         )
 
-    def _record_firmware(self, device_id: str, version: int, firmware: object) -> None:
+    def _record_firmware(self, device: DeviceInfo, version: int, firmware: object) -> None:
         if not is_firmware_version(firmware):
             return
-        previous = self._firmware.get(device_id)
+        previous = self._firmware.get(device.device_id)
         if previous is not None and version <= previous.shadow_version:
             return
         if previous is not None and previous.installed == firmware:
             previous.shadow_version = version
             return
-        self._firmware[device_id] = Firmware(version, firmware)
+        self._firmware[device.device_id] = Firmware(version, firmware)
         if self._garden_topology is not None:
-            self._garden_topology.update_firmware(device_id, firmware)
+            self._garden_topology.update_firmware(device, firmware)
 
     def _merge_shadow_state(self, device_id: str, state: ShadowV1State) -> None:
         device_shadow = self._shadow_states.setdefault(device_id, {})

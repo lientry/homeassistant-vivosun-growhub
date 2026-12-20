@@ -98,6 +98,8 @@ class VivosunFirmware(UpdateEntity):
         try:
             latest = await self._coordinator.async_firmware_offer(self._device_id, target.installed)
         except VivosunApiError:
+            if target.latest and self.version_is_newer(target.latest, target.installed):
+                return
             latest = None
         if asyncio.current_task() is not self._task or target is not self._coordinator.firmware_for(self._device_id):
             return

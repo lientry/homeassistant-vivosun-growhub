@@ -1086,6 +1086,37 @@ def _garden_coordinator(
     return VivosunCoordinator(hass, object(), email="synthetic@example.invalid", password="synthetic"), aws
 
 
+async def test_firmware_survives_missing_garden_inventory(hass: HomeAssistant, monkeypatch: MonkeyPatch) -> None:
+    api = _GardenApiStub()
+    api.failure = VivosunConnectionError("offline")
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    entry = MockConfigEntry(domain=DOMAIN, title="Gardens", data={})
+    entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    retained = registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "device-1")}, sw_version="1.0.0",
+    )
+    await _start_gardens(coordinator)
+    try:
+        assert coordinator.garden_inventory is None
+        mqtt = _MqttStub.instances[0]
+        await mqtt.emit("$aws/things/thing-1/shadow/get/accepted",
+                        b'{"version":1,"state":{"reported":{"netVer":"1.1.0"}}}')
+        coordinator.set_garden_topology(GardenTopology(hass, entry.entry_id))
+        assert registry.async_get(retained.id).sw_version == "1.1.0"
+        await mqtt.emit("$aws/things/thing-2/shadow/get/accepted",
+                        b'{"version":1,"state":{"reported":{"netVer":"1.4.9"}}}')
+        initial = registry.async_get_device_by_identifier((DOMAIN, "device-2"), entry.entry_id)
+        assert initial is not None and initial.sw_version == "1.4.9"
+        api.failure = None
+        await coordinator.async_refresh_inventory(force=True)
+        added = registry.async_get_device_by_identifier((DOMAIN, "device-2"), entry.entry_id)
+        assert added is not None and added.id == initial.id and added.sw_version == "1.4.9"
+        assert added.via_device_id is not None
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_device_firmware_before_registration_and_after_upgrade(
     hass: HomeAssistant, monkeypatch: MonkeyPatch,
 ) -> None:
