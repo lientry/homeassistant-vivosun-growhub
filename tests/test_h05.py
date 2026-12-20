@@ -81,12 +81,14 @@ async def test_h05_reported_controls(hass: HomeAssistant) -> None:
         assert unit.is_on and unit.mode == "cycle" and not mist.available
         await unit.async_set_mode("auto")
         sent({"mode": 2})
-        await report(6, {"mode": 2, "auto": {"tHumi": 5800, "vpdSwit": 0}})
-        assert unit.is_on and unit.mode == "auto" and unit.target_humidity == 58
+        await report(6, {"mode": 2, "lv": 100, "auto": {"tHumi": 5700, "tVpd": 120, "vpdSwit": 0}})
+        assert unit.is_on and unit.mode == "auto" and unit.target_humidity == 57
+        assert unit.extra_state_attributes == {"level": 100, "control_basis": "humidity"}
         await unit.async_set_humidity(60)
         sent({"auto": {"tHumi": 6000}})
         await report(7, {"auto": {"vpdSwit": 1}})
         assert unit.target_humidity is None
+        assert unit.extra_state_attributes == {"level": 100, "control_basis": "vpd", "target_vpd_kpa": 1.2}
         with pytest.raises(ServiceValidationError):
             await unit.async_set_humidity(60)
         with pytest.raises(ServiceValidationError):
@@ -95,6 +97,8 @@ async def test_h05_reported_controls(hass: HomeAssistant) -> None:
         await report(7, {"inPlan": 0})
         await report(9, {"inPlan": 0}, "desired")
         assert unit.is_on is None and unit.mode is None
+        assert "control_basis" not in unit.extra_state_attributes
+        assert "target_vpd_kpa" not in unit.extra_state_attributes
         for action in (unit.async_turn_on(), unit.async_turn_off(), unit.async_set_mode("manual"),
                        unit.async_set_humidity(60), mist.async_set_native_value(50)):
             with pytest.raises(ServiceValidationError):

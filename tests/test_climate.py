@@ -506,6 +506,46 @@ async def test_state_power_heater_publishes_state_and_ttemp(model: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("units", "request_temp", "wire"), [(US_CUSTOMARY_SYSTEM, 74, 2333), (METRIC_SYSTEM, 23, 2300)],
+)
+async def test_aeroflux_control_basis(
+    hass: HomeAssistant, units: UnitSystem, request_temp: int, wire: int,
+) -> None:
+    hass.config.units = units
+    coordinator = _aeroflux_coordinator("VSHTW70", tTemp=2389, vpdSwit=1, minTemp=2110, maxTemp=2445)
+    heater = _make_entity(coordinator)
+    assert await async_setup_component(hass, "climate", {})
+    platform = EntityPlatform(
+        hass=hass, logger=logging.getLogger(__name__), domain="climate", platform_name=DOMAIN,
+        platform=None, scan_interval=timedelta(seconds=30), entity_namespace=None,
+    )
+    try:
+        await platform.async_add_entities([heater])
+        request = {"entity_id": heater.entity_id, "temperature": request_temp}
+        attrs = hass.states.get(heater.entity_id).attributes
+        assert attrs["control_basis"] == "vpd" and attrs["target_vpd_kpa"] == 1
+        assert (attrs["vpd_min_temperature_c"], attrs["vpd_max_temperature_c"]) == (21.1, 24.45)
+        assert attrs.get("temperature") is None
+        assert not attrs["supported_features"] & ClimateEntityFeature.TARGET_TEMPERATURE
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call("climate", "set_temperature", request, blocking=True)
+        for overrides in ({"vpdSwit": True}, {"vpdSwit": None}, {"vpdSwit": 2}, {"inPlan": 1}):
+            coordinator.data = _aeroflux_coordinator("VSHTW70", **overrides).data
+            with pytest.raises(ServiceValidationError):
+                await heater.async_set_temperature(temperature=22)
+        coordinator.async_publish_shadow_update.assert_not_awaited()
+        coordinator.data = _aeroflux_coordinator("VSHTW70", tTemp=2389).data
+        heater.async_write_ha_state()
+        assert hass.states.get(heater.entity_id).attributes["control_basis"] == "temperature"
+        await hass.services.async_call("climate", "set_temperature", request, blocking=True)
+        coordinator.async_publish_shadow_update.assert_awaited_once_with(
+            {"state": {"desired": {"heat": {"tTemp": wire}}}}, device_id=_DEV_ID,
+        )
+    finally:
+        await platform.async_reset()
+
+
 async def test_heater_without_ttemp_keeps_on_and_target_temp_commands() -> None:
     coordinator = _StubCoordinator()
     coordinator.data = {"shadows": {_DEV_ID: {"heat": {"on": True, "state": 1, "target_temp": 2350}}}}

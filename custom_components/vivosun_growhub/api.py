@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 from uuid import uuid4
 
 import aiohttp
@@ -16,6 +16,7 @@ from .const import (
     API_AWS_IDENTITY_PATH,
     API_BASE_URL,
     API_DEVICE_LIST_PATH,
+    API_FIRMWARE_PATH,
     API_GARDEN_LIST_PATH,
     API_GARDEN_PLANS_PATH,
     API_LOGIN_PATH,
@@ -71,6 +72,10 @@ _NO_SCENE_DEVICE_TYPES = frozenset({"curing_box", "vseed"})
 _UNROUTED_DEVICE_TYPES = frozenset({"camera", "aerolab"})
 
 
+def is_firmware_version(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){1,3}", value) is not None
+
+
 class VivosunApiClient:
     """aiohttp-based REST API client for Vivosun cloud bootstrap calls."""
 
@@ -117,6 +122,14 @@ class VivosunApiClient:
         )
         _LOGGER.debug("Login succeeded for user_id=%s", redact_identifier(tokens.user_id))
         return tokens
+
+    async def get_firmware_version(self, tokens: AuthTokens, device_id: str, installed: str) -> str | None:
+        data = await self._request_json(
+            "POST", API_FIRMWARE_PATH, headers=self._auth_headers(tokens),
+            json_body={"deviceId": device_id, "version": installed},
+        )
+        offered = data.get("version")
+        return offered if is_firmware_version(offered) else None
 
     async def get_devices(self, tokens: AuthTokens) -> list[DeviceInfo]:
         """Fetch account devices from getTotalList (all categories)."""

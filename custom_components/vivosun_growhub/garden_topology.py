@@ -53,6 +53,17 @@ class GardenTopology:
         """Use stable account/config-entry identity rather than a garden name."""
         return f"garden:{self._entry_id}:{scene_id}"
 
+    def update_firmware(self, device: DeviceInfo, version: str) -> None:
+        identifier = (DOMAIN, device.device_id)
+        row = self._registry.async_get_device_by_identifier(identifier, self._entry_id)
+        if row is None:
+            self._registry.async_get_or_create(
+                config_entry_id=self._entry_id, identifiers={identifier}, name=device.name,
+                manufacturer="VIVOSUN", model=device.model, sw_version=version,
+            )
+        elif row.entry_type is None and row.sw_version != version:
+            self._registry.async_update_device(row.id, sw_version=version)
+
     def apply(self, inventory: GardenInventory, devices: list[DeviceInfo]) -> None:
         """Register all parents first, then update only confirmed physical links."""
         membership = garden_membership(inventory, devices)

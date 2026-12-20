@@ -17,7 +17,7 @@ from .const import DOMAIN, H09_MODE_AUTO, H09_MODE_MANUAL, MODE_AUTO, MODE_MANUA
 from .coordinator import VivosunCoordinator
 from .devices import MODEL_H05
 from .discovery import watch_devices
-from .entity_helpers import build_device_info, is_entity_available, sensor_slice, shadow_slice
+from .entity_helpers import build_device_info, control_attributes, is_entity_available, sensor_slice, shadow_slice
 from .shadow import (
     build_dhmdf_on_payload,
     build_dhmdf_target_payload,
@@ -209,6 +209,13 @@ class VivosunH05HumidifierEntity(VivosunHumidifierEntity):
 
     def _uses_humidity_target(self) -> bool:
         return self.mode == "auto" and self._hmdf_state().get("vpd") == 0
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        attrs = super().extra_state_attributes
+        if self.mode == "auto":
+            attrs.update(control_attributes(self._hmdf_state(), "humidity"))
+        return attrs
 
     @property
     def target_humidity(self) -> float | None:

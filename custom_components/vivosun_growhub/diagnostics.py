@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
+    from .coordinator import VivosunCoordinator
     from .models import RuntimeData
 
 _DIAGNOSTICS_REDACT = {
@@ -166,7 +167,7 @@ def _json_safe_value(value: object) -> object:
 
 
 def _build_discovered_device_inventory(
-    coordinator: object,
+    coordinator: VivosunCoordinator,
     *,
     primary_device_id: str | None,
 ) -> list[dict[str, object]]:
@@ -179,6 +180,7 @@ def _build_discovered_device_inventory(
             if not isinstance(candidate, DeviceInfo):
                 continue
             device_id = getattr(candidate, "device_id", "")
+            firmware = coordinator.firmware_for(device_id) if candidate.mqtt_route else None
             client_id = candidate.mqtt_route.thing if candidate.mqtt_route else ""
             topic_prefix = candidate.mqtt_route.channel_prefix if candidate.mqtt_route else ""
             inventory.append(
@@ -188,6 +190,9 @@ def _build_discovered_device_inventory(
                     "name": getattr(candidate, "name", ""),
                     "online": getattr(candidate, "online", False),
                     "device_type": getattr(candidate, "device_type", "unknown"),
+                    "model": candidate.model_token or None,
+                    "installed_version": firmware.installed if firmware else None,
+                    "latest_version": firmware.latest if firmware else None,
                     "device_group_id": candidate.device_group_id,
                     "scene_id": getattr(candidate, "scene_id", 0),
                     "device_id": device_id,

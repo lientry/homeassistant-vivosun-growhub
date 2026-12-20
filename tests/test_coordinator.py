@@ -1086,6 +1086,77 @@ def _garden_coordinator(
     return VivosunCoordinator(hass, object(), email="synthetic@example.invalid", password="synthetic"), aws
 
 
+async def test_firmware_survives_missing_garden_inventory(hass: HomeAssistant, monkeypatch: MonkeyPatch) -> None:
+    api = _GardenApiStub()
+    api.failure = VivosunConnectionError("offline")
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    entry = MockConfigEntry(domain=DOMAIN, title="Gardens", data={})
+    entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    retained = registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "device-1")}, sw_version="1.0.0",
+    )
+    await _start_gardens(coordinator)
+    try:
+        assert coordinator.garden_inventory is None
+        mqtt = _MqttStub.instances[0]
+        await mqtt.emit("$aws/things/thing-1/shadow/get/accepted",
+                        b'{"version":1,"state":{"reported":{"netVer":"1.1.0"}}}')
+        coordinator.set_garden_topology(GardenTopology(hass, entry.entry_id))
+        assert registry.async_get(retained.id).sw_version == "1.1.0"
+        await mqtt.emit("$aws/things/thing-2/shadow/get/accepted",
+                        b'{"version":1,"state":{"reported":{"netVer":"1.4.9"}}}')
+        initial = registry.async_get_device_by_identifier((DOMAIN, "device-2"), entry.entry_id)
+        assert initial is not None and initial.sw_version == "1.4.9"
+        api.failure = None
+        await coordinator.async_refresh_inventory(force=True)
+        added = registry.async_get_device_by_identifier((DOMAIN, "device-2"), entry.entry_id)
+        assert added is not None and added.id == initial.id and added.sw_version == "1.4.9"
+        assert added.via_device_id is not None
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_device_firmware_before_registration_and_after_upgrade(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    api.devices[0] = replace(api.devices[0], model="VSHUMH05")
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    entry = MockConfigEntry(domain=DOMAIN, title="Gardens", data={})
+    entry.add_to_hass(hass)
+    await _start_gardens(coordinator)
+    try:
+        mqtt = _MqttStub.instances[0]
+        topic = "$aws/things/thing-2/shadow"
+        await mqtt.emit(f"{topic}/get/accepted", b'{"version":1,"state":{"reported":{"netVer":"1.1.0"}}}')
+        topology = GardenTopology(hass, entry.entry_id)
+        coordinator.set_garden_topology(topology)
+        registry = dr.async_get(hass)
+
+        def device(key: str) -> dr.DeviceEntry:
+            row = registry.async_get_device_by_identifier((DOMAIN, key), entry.entry_id)
+            assert row is not None
+            return row
+
+        assert device("device-2").sw_version == "1.1.0"
+        await mqtt.emit(f"{topic}/update/accepted", b'{"version":2,"state":{"reported":{"connected":false}}}')
+        await mqtt.emit(f"{topic}/update/documents", b'{"current":{"version":4,"state":{"reported":'
+                        b'{"connected":true,"netVer":"1.1.1"}}}}')
+        updated = device("device-2")
+        assert updated.sw_version == "1.1.1"
+        for version, kind, value in [(3, "reported", "1.1.0"), (5, "desired", "1.2.0"), (6, "reported", "bad"),
+                                     (7, "reported", None), (8, "reported", "1.1.1")]:
+            await mqtt.emit(f"{topic}/update/accepted", json.dumps({
+                "version": version, "state": {kind: {"netVer": value}},
+            }).encode())
+            assert device("device-2") is updated
+        assert device("device-1").sw_version is None
+        assert device(topology.identifier(66079)).sw_version is None
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_shutdown_abandons_pending_discovery_and_restart_uses_new_lifecycle(
     hass: HomeAssistant, monkeypatch: MonkeyPatch,
 ) -> None:
@@ -1921,7 +1992,7 @@ async def test_coordinator_mqtt_callbacks_update_shadow_and_sensor_state(
         ),
         (
             "VSHTW70",
-            b'{"state":{"reported":{"connected":true,"heat":{"mode":0,"state":1,"tTemp":2327}}}}',
+            b'{"version":1,"state":{"reported":{"heat":{"state":1,"tTemp":2327,"vpdSwit":0,"inPlan":0}}}}',
             23.27,
             None,
             b'{"state":{"desired":{"heat":{"state":1}}}}',
@@ -1973,13 +2044,23 @@ async def test_heater_mqtt_protocol_is_selected_by_model(
         heater = added[0]
         assert isinstance(heater, VivosunHeaterClimateEntity)
 
-        assert heater.hvac_mode == HVACMode.OFF
+        if model == "VSHTLEGACY1":
+            assert heater.hvac_mode == HVACMode.OFF
+        else:
+            assert heater.hvac_mode is None
+            assert heater.hvac_action is None
         assert heater.native_target_temperature is None
         await mqtt.emit("$aws/things/heater-thing/shadow/get/accepted", report)
         assert heater.hvac_mode == HVACMode.HEAT
         assert heater.native_target_temperature == target
         assert heater.hvac_action == action
 
+        if model == "vshtw72":
+            with pytest.raises(ServiceValidationError):
+                await heater.async_set_temperature(temperature=19)
+            await mqtt.emit("$aws/things/heater-thing/shadow/update/accepted",
+                            b'{"version":2,"state":{"reported":{"heat":{"vpdSwit":0,"inPlan":0}}}}')
+            assert heater.hvac_mode == HVACMode.HEAT
         initial_count = len(mqtt.published)
         await heater.async_turn_on()
         await heater.async_set_temperature(temperature=19)
@@ -1989,6 +2070,31 @@ async def test_heater_mqtt_protocol_is_selected_by_model(
             ("$aws/things/heater-thing/shadow/update", target_payload, 0, False),
             ("$aws/things/heater-thing/shadow/update", off_payload, 0, False),
         ]
+        if model != "VSHTLEGACY1":
+            topic = "$aws/things/heater-thing/shadow/update/accepted"
+            await mqtt.emit(topic, b'{"version":5,"state":{"desired":{"heat":{"vpdSwit":0}}}}')
+            await mqtt.emit(topic, b'{"version":4,"state":{"reported":{"heat":{"vpdSwit":1,"tVpd":100}}}}')
+            await mqtt.emit(topic, b'{"version":3,"state":{"reported":{"heat":{"vpdSwit":0}}}}')
+            await mqtt.emit(topic, b'{"version":6,"state":{"reported":{"heat":{"tTemp":2389}}}}')
+            assert heater.extra_state_attributes == {"control_basis": "vpd", "target_vpd_kpa": 1.0}
+            assert heater.native_target_temperature is None
+            with pytest.raises(ServiceValidationError):
+                await heater.async_set_temperature(temperature=19)
+            await mqtt.emit(topic, b'{"version":7,"state":{"reported":{"heat":{"vpdSwit":0}}}}')
+            assert heater.native_target_temperature == 23.89
+            await coordinator._connect_mqtt()
+            mqtt = _MqttStub.instances[-1]
+            await mqtt.emit(topic, b'{"state":{"reported":{"heat":{"state":0}}}}')
+            await mqtt.emit(topic, b'{"version":6,"state":{"reported":{"heat":{"vpdSwit":0,"inPlan":0}}}}')
+            await mqtt.emit(topic, b'{"version":8,"state":{"reported":{"connected":true}}}')
+            assert heater.hvac_mode is None and heater.hvac_action is None
+            assert heater.native_target_temperature is None
+            with pytest.raises(ServiceValidationError):
+                await heater.async_set_temperature(temperature=19)
+            await mqtt.emit(topic, b'{"version":9,"state":{"reported":{"heat":{"state":0}}}}')
+            assert heater.hvac_mode == HVACMode.OFF and heater.hvac_action == HVACAction.OFF
+            await mqtt.emit(topic, b'{"version":10,"state":{"reported":{"heat":{"state":2}}}}')
+            assert heater.hvac_mode is None and heater.hvac_action is None
     finally:
         await coordinator.async_shutdown()
 
@@ -2372,6 +2478,27 @@ async def test_e42a_auto_mode_survives_level_only_accepted_update(
     assert dfan["auto"]["tMax"] == 2797
 
     await coordinator.async_shutdown()
+
+
+async def test_c08_waits_for_reported_changes(hass: HomeAssistant) -> None:
+    coordinator = VivosunCoordinator(hass, object(), email="test", password="test")
+    coordinator._devices = [
+        DeviceInfo("ac", "VSACA08", MqttRoute("c08", "topic/ac"), "C08", True, 0, "air_conditioner"),
+    ]
+    coordinator._build_topic_maps()
+    topic = "$aws/things/c08/shadow/"
+
+    async def receive(kind: str, version: int, changes: dict[str, int]) -> None:
+        message = {"version": version, "state": {kind: {"aircd": changes}}}
+        await coordinator._handle_mqtt_publish(topic + "update/accepted", json.dumps(message).encode(), 1)
+
+    await receive("reported", 1, {"state": 0, "func": 1, "tTemp": 2400})
+    await receive("desired", 2, {"state": 1, "func": 3, "tTemp": 2100})
+    assert coordinator.data["shadows"]["ac"]["aircd"] == {"state": 0, "func": 1, "target_temp": 2400}
+    await receive("reported", 3, {"state": 1})
+    assert coordinator.data["shadows"]["ac"]["aircd"] == {"state": 1, "func": 1, "target_temp": 2400}
+    await receive("reported", 4, {"tTemp": 2100})
+    assert coordinator.data["shadows"]["ac"]["aircd"]["target_temp"] == 2100
 
 
 async def test_coordinator_accepts_desired_only_shadow_payloads(

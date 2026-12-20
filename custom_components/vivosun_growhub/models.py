@@ -20,6 +20,13 @@ class RuntimeData:
     devices: dict[str, object] = field(default_factory=dict)
 
 
+@dataclass(slots=True, eq=False)
+class Firmware:
+    shadow_version: int
+    installed: str
+    latest: str | None = None
+
+
 @dataclass(slots=True, frozen=True)
 class MqttRoute:
     thing: str
