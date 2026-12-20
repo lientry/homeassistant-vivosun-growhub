@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   package:
@@ -15,28 +15,54 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Build release archive
-        uses: thedoctor0/zip-release@0.7.6
         with:
-          type: zip
-          directory: custom_components/vivosun_growhub
-          filename: vivosun_growhub.zip
-          exclusions: "*.git* .editorconfig *.vscode* *.github* __pycache__/* *.pyc"
+          persist-credentials: false
 
-      - name: Upload release archive
+      - name: Download published archive
         if: github.event_name == 'release'
-        uses: svenstaro/upload-release-action@v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: custom_components/vivosun_growhub/vivosun_growhub.zip
-          asset_name: vivosun_growhub.zip
-          tag: ${{ github.ref }}
-          overwrite: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern vivosun_growhub.zip
+
+      - name: Build manual archive or verify published archive
+        working-directory: custom_components/vivosun_growhub
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          archive = Path(os.environ["GITHUB_WORKSPACE"]) / "vivosun_growhub.zip"
+          tracked = subprocess.check_output(["git", "ls-files", "-z", "--", ".", ":(exclude).gitkeep"])
+          files = tracked.decode().split("\0")[:-1]
+          version = json.loads(Path("manifest.json").read_text())["version"]
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              with ZipFile(archive, "x", ZIP_DEFLATED) as package:
+                  for name in files:
+                      package.write(name)
+          elif version != os.environ["GITHUB_REF_NAME"]:
+              raise SystemExit(f"Manifest version {version} does not match the release tag")
+
+          with ZipFile(archive) as package:
+              members = package.namelist()
+              if len(members) != len(set(members)):
+                  raise SystemExit("Duplicate ZIP entries")
+              directories = {f"{p}/" for name in files for p in Path(name).parents if p != Path(".")}
+              unexpected = set(members) - set(files) - directories
+              missing = set(files) - set(members)
+              if unexpected or missing:
+                  raise SystemExit(f"Unexpected entries: {unexpected}, missing files: {missing}")
+              for name in files:
+                  if package.read(name) != Path(name).read_bytes():
+                      raise SystemExit(f"Archive differs from checkout: {name}")
+              print(f"Verified {len(files)} files for {version}")
 
       - name: Upload workflow artifact
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: vivosun_growhub.zip
-          path: custom_components/vivosun_growhub/vivosun_growhub.zip
+          path: vivosun_growhub.zip
+          if-no-files-found: error
