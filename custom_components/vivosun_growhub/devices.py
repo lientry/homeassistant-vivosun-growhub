@@ -55,6 +55,8 @@ _EXACT_MODEL_TYPES: dict[str, str] = {
     "VSSBS40": "vseed",
     "VSACA08": "air_conditioner",
     MODEL_THB1: "aerolab",
+    MODEL_W70: "heater",
+    MODEL_W72: "heater",
 }
 
 _PROBE = frozenset({SENSOR_KEY_PROBE_TEMP, SENSOR_KEY_PROBE_HUMI, SENSOR_KEY_PROBE_VPD})

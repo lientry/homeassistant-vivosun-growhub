@@ -52,6 +52,8 @@ _CONTROLLER = (*_INSIDE, *_OUTSIDE, "coreTemp", "rssi")
     ("VSHT", "Heater", "heater", _PROBE),
     ("VSHTW70", "Heater", "heater", (*_PROBE, "heat.lv")),
     ("VSHTW72", "Heater", "heater", (*_PROBE, "heat.lv")),
+    ("VSHTW70", "GrowHub heater", "heater", (*_PROBE, "heat.lv")),
+    ("vshtw72", "Tent controller", "heater", (*_PROBE, "heat.lv")),
     ("VSCBC80", "Device", "curing_box", (*_OUTSIDE, *_PROBE, "coreTemp", "rssi")),
     ("OTHER", "Dehumidifier", "dehumidifier", _PROBE),
     ("OTHER", "AeroStream", "humidifier", (*_PROBE, "waterLv", "coreTemp")),
