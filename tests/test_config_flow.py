@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
+from homeassistant.components import stream
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -144,6 +145,8 @@ async def test_config_flow_camera_step_configures_each_discovered_camera(
             online=True,
             scene_id=1000 + index,
             device_type="camera",
+            camera_username=f"cam{index}",
+            camera_password="a@b",
         )
         for index in (1, 2)
     ]
@@ -163,10 +166,21 @@ async def test_config_flow_camera_step_configures_each_discovered_camera(
             init_result["flow_id"],
             user_input={"email": "user@example.com", "password": "secret"},
         )
-        second_camera = await hass.config_entries.flow.async_configure(
-            first_camera["flow_id"],
-            user_input={"camera_ip": "10.0.15.202"},
-        )
+        with patch.object(stream, "async_check_stream_client_error") as check:
+            check.side_effect = stream.StreamOpenClientError("private detail", stream.StreamClientError.Unauthorized)
+            retry = await hass.config_entries.flow.async_configure(
+                first_camera["flow_id"], user_input={"camera_ip": "10.0.15.203", "test_connection": True},
+            )
+            assert retry["errors"] == {"camera_ip": "camera_rejected"}
+            assert retry["description_placeholders"]["camera_name"] == "GrowCam Tent 1"
+            assert retry["data_schema"]({}) == {"camera_ip": "10.0.15.203", "test_connection": True}
+            check.assert_awaited_once_with(hass, "rtsp://cam1:a%40b@10.0.15.203:554/")
+            check.side_effect = None
+            second_camera = await hass.config_entries.flow.async_configure(
+                retry["flow_id"], user_input={"camera_ip": "10.0.15.202", "test_connection": True},
+            )
+            assert second_camera["data_schema"]({})["test_connection"] is False
+            check.assert_awaited_with(hass, "rtsp://cam1:a%40b@10.0.15.202:554/")
         assert second_camera["type"] is FlowResultType.FORM
         assert second_camera["description_placeholders"]["camera_name"] == "GrowCam Tent 2"
 

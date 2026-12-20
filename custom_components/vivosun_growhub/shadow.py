@@ -153,6 +153,9 @@ class HumidifierState(TypedDict, total=False):
 
     on: bool
     level: int | None
+    manual_level: int | None
+    in_plan: int | None
+    vpd: int | None
     mode: int | None
     water_warning: bool
     target_humidity: int | None
@@ -686,6 +689,10 @@ def _parse_hmdf_state(hmdf: dict[str, object]) -> HumidifierState:
         level = manual_level
 
     result: HumidifierState = {}
+    if "inPlan" in hmdf:
+        result["in_plan"] = _as_int(hmdf["inPlan"])
+    if "manu" in hmdf and (manu is None or SHADOW_KEY_LEVEL in manu):
+        result["manual_level"] = manual_level
     if "on" in hmdf:
         result["on"] = _as_bool(hmdf["on"])
     if SHADOW_KEY_LEVEL in hmdf or manual_level is not None:
@@ -698,6 +705,8 @@ def _parse_hmdf_state(hmdf: dict[str, object]) -> HumidifierState:
     if "targetHumi" in hmdf:
         result["target_humidity"] = _normalize_sentinel_int(_as_int(hmdf["targetHumi"]))
     auto = _as_dict(hmdf.get(SHADOW_KEY_AUTO))
+    if "auto" in hmdf and (auto is None or "vpdSwit" in auto):
+        result["vpd"] = _as_int(auto.get("vpdSwit")) if auto is not None else None
     if auto is not None and "tHumi" in auto:
         nested_target = _normalize_sentinel_int(_as_int(auto["tHumi"]))
         if result.get("target_humidity") is None:

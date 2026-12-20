@@ -9,11 +9,12 @@ from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature, U
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import h05
 from .const import DOMAIN
 from .coordinator import VivosunCoordinator
-from .devices import MODEL_A22
+from .devices import MODEL_A22, MODEL_H05
 from .discovery import watch_devices
-from .entity_helpers import build_device_info, is_entity_available
+from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 from .ports import A22_PORTS
 from .vseed import SETTING_LIMITS, STAGES, command, reported_seed
 from .x42 import AI_SETTINGS, HUMIDITY_SETTINGS, is_x42, watch_accessory
@@ -45,6 +46,8 @@ async def async_setup_entry(
         return
     coordinator = runtime.coordinator
     def factory(device: VivosunDeviceInfo) -> list[NumberEntity]:
+        if device.model_token == MODEL_H05 and device.device_type == "humidifier":
+            return [VivosunH05MistLevel(coordinator, device.device_id)]
         if device.device_type == "vseed":
             return [VivosunSeedSettingNumber(coordinator, device.device_id, phase, key)
                     for phase in (1, 2, 3) for key in _SETTINGS]
@@ -62,6 +65,39 @@ async def async_setup_entry(
         VivosunX42Number(coordinator, device_id, path, setting)
         for path, setting in HUMIDITY_SETTINGS.items()
     ])
+
+
+class VivosunH05MistLevel(CoordinatorEntity[VivosunCoordinator], NumberEntity):  # type: ignore[misc]
+    _attr_has_entity_name = True
+    _attr_name = "Manual mist level"
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_native_min_value = 0
+    _attr_native_max_value = 100
+    _attr_native_step = 1
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_manual_mist_level"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        state = shadow_slice(self.coordinator, self._device_id, "hmdf")
+        return state.get("mode") == 0 and h05.writable(self.coordinator, self._device_id)
+
+    @property
+    def native_value(self) -> float | None:
+        level = shadow_slice(self.coordinator, self._device_id, "hmdf").get("manual_level")
+        return level if type(level) is int and 0 <= level <= 100 else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        if not self.available or not 0 <= value <= 100 or int(value) != value:
+            raise ServiceValidationError("Set an integer mist level from 0 to 100 in Manual mode")
+        await h05.send(self.coordinator, self._device_id, mode=0, manu={"lv": int(value)})
 
 
 class VivosunX42Number(CoordinatorEntity[VivosunCoordinator], NumberEntity):  # type: ignore[misc]

@@ -54,6 +54,7 @@ _CONTROLLER = (*_INSIDE, *_OUTSIDE, "coreTemp", "rssi")
     ("VSHTW72", "Heater", "heater", (*_PROBE, "heat.lv")),
     ("VSHTW70", "GrowHub heater", "heater", (*_PROBE, "heat.lv")),
     ("vshtw72", "Tent controller", "heater", (*_PROBE, "heat.lv")),
+    ("VSHUMH05", "H05", "humidifier", (*_PROBE, "coreTemp", "hmdf.lv")),
     ("VSCBC80", "Device", "curing_box", (*_OUTSIDE, *_PROBE, "coreTemp", "rssi")),
     ("OTHER", "Dehumidifier", "dehumidifier", _PROBE),
     ("OTHER", "AeroStream", "humidifier", (*_PROBE, "waterLv", "coreTemp")),
@@ -105,6 +106,7 @@ async def test_discovered_sensor_contract(
 @pytest.mark.parametrize(("model", "key", "levels"), [
     ("VSHTW72", "heat.lv", [0, 26, 30, 0]),
     ("VSHTW70", "heat.lv", [20, 0]),
+    ("VSHUMH05", "hmdf.lv", [0, 40, 0]),
 ])
 async def test_recipe_output_requires_current_rest_samples(
     hass: HomeAssistant, model: str, key: str, levels: list[int],
@@ -119,7 +121,7 @@ async def test_recipe_output_requires_current_rest_samples(
     coordinator._tokens = AuthTokens("a", "b", "c", "d")
     coordinator._mqtt_client = MagicMock(is_connected=True, disconnect=AsyncMock())
     coordinator._shadow_states["dev"] = {
-        "heat": {"state": 1, "level": 80},
+        "heat": {"state": 1, "level": 80}, "hmdf": {"in_plan": 1, "level": 100},
     }
     entry = MockConfigEntry(domain=DOMAIN, title="test", data={})
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry.entry_id, coordinator)
@@ -558,8 +560,12 @@ async def test_e25_port_displays_only_accepted_selection(hass: HomeAssistant) ->
         await report(41, "reported", 4)
         assert port.native_value == "Duct Fan"
         await report(43, "reported", 11)
-        assert port.native_value == "Unknown (11)"
-        await report(44, "reported", -1)
+        assert port.native_value == "Circulation Fan"
+        assert coordinator.selected_controls("e25") == {"cFan"}
+        await report(44, "reported", 12)
+        assert port.native_value == "Unknown (12)"
+        assert not coordinator.selected_controls("e25")
+        await report(45, "reported", -1)
         assert port.available and port.native_value == "Unknown (-1)"
         assert not coordinator.selected_controls("e25")
         await coordinator._disconnect_mqtt_client()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -47,6 +48,7 @@ from .devices import (
     MODEL_A22,
     MODEL_E25,
     MODEL_E42AP,
+    MODEL_H05,
     MODEL_THB1,
     MODEL_X42,
     OUTPUT_KEYS,
@@ -58,6 +60,7 @@ from .devices import (
 from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunResponseError
 from .garden_topology import GardenTopology, garden_membership
 from .gardens import GardenPlanRead
+from .h05 import H05Reports
 from .model_metadata import support_capture_model_metadata
 from .mqtt_client import MQTTClient, MQTTConnectionError, MQTTError
 from .ports import A22_PORTS, E42AP_CONFIGURED_PORTS, build_manual_port_payload
@@ -376,6 +379,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
         # Per-device state keyed by device_id
         self._shadow_states: dict[str, dict[str, object]] = {}
+        self._h05_reports: defaultdict[str, H05Reports] = defaultdict(H05Reports)
         self._shadow_versions: dict[str, int] = {}
         self._shadow_route_boundaries: dict[str, _ShadowRouteBoundary] = {}
         self._e25_selection: dict[str, int | None] = {}
@@ -660,6 +664,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._devices.clear()
             self._camera_devices.clear()
             self._shadow_states.clear()
+            self._h05_reports.clear()
             self._e42ap_reported.clear()
             self._e25_selection.clear()
             self._e25_selection_provenance.clear()
@@ -1272,6 +1277,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if preferences is None or not self.manual_memory_enabled(device_id, channel):
             return None
         return preferences.selection(device_id, channel)
+
+    def h05_restore_level(self, device_id: str) -> int:
+        return self._h05_reports[device_id].restore_level
 
     def manual_restore_allowed(self, device_id: str, channel: str) -> bool:
         """Require actual, fresh per-component Manual and no-plan reports."""
@@ -2144,6 +2152,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         for fields in (self._has_reported_fields, self._locally_commanded_fields):
             fields.difference_update(key for key in tuple(fields) if key[0] == device_id)
         self._shadow_states.pop(device_id, None)
+        self._h05_reports.pop(device_id, None)
         _discard_device_entries(self._e42ap_reported, device_id)
         self._confirmed_spectrum.pop(device_id, None)
         self._spectrum_report_provenance.pop(device_id, None)
@@ -2351,9 +2360,13 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if mqtt_client is not None:
             for thing, boundary in self._shadow_route_boundaries.items():
                 boundary.retire(self._shadow_versions.get(thing))
-            for device, route in self._routed_devices(self._devices):
-                if device.device_type != "controller":
-                    continue
+        had_h05 = False
+        for device, route in self._routed_devices(self._devices):
+            if device.model_token == MODEL_H05:
+                self._h05_reports[device.device_id].disconnect(self._shadow_versions.get(route.thing, -1))
+                if self._shadow_states.get(device.device_id, {}).pop("hmdf", None):
+                    had_h05 = True
+            elif mqtt_client is not None and device.device_type == "controller":
                 previous = self._manual_fact_recovery.get(device.device_id)
                 versions = (self._shadow_versions.get(route.thing), previous.retired_version if previous else None)
                 self._manual_fact_recovery[device.device_id] = _ManualFactRecovery(
@@ -2379,7 +2392,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         for receipt in self._already_confirmed_tokens.values():
             receipt.timeout.cancel()
         self._already_confirmed_tokens.clear()
-        if had_pending or had_ai_state or had_x42_values:
+        if had_pending or had_ai_state or had_x42_values or had_h05:
             self._notify_shadow_changed()
         if mqtt_client is not None:
             await mqtt_client.disconnect()
@@ -2447,7 +2460,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     except ShadowParseError:
                         body = document.get("current", document)
                         state = body.get("state") if isinstance(body, dict) else None
-                        if not (is_x42(device) and isinstance(state, dict) and state.get("reported") is None
+                        if not ((is_x42(device) or device.model_token == MODEL_H05)
+                                and isinstance(state, dict) and state.get("reported") is None
                                 and topic.endswith(("/get/accepted", "/update/documents"))):
                             raise
                         parsed_shadow = parse_reported_fragment({})
@@ -2466,6 +2480,18 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         return
                     if not self._accept_shadow_route_document(device_id, device.mqtt_route.thing, document, topic):
                         return
+                    if device.model_token == MODEL_H05:
+                        body = document.get("current", document)
+                        version = body.get("version") if isinstance(body, dict) else None
+                        changes = parsed_shadow.pop("hmdf", None)
+                        full = topic.endswith(("/get/accepted", "/update/documents"))
+                        has_report = reported is not None and "hmdf" in reported
+                        if type(version) is int and version >= 0 and (full or has_report):
+                            values = self._h05_reports[device_id].apply(
+                                version, changes if has_report and changes is not None else {},
+                                full=full or changes is None,
+                            )
+                            self._shadow_states.setdefault(device_id, {})["hmdf"] = values
                     if topic.endswith("/update/accepted"):
                         self._a22_accept_ack(device_id, document)
                     self._record_a22_reported(device_id, document, topic)

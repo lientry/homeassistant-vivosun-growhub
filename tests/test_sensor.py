@@ -612,6 +612,8 @@ async def test_sensor_setup_creates_probe_sensors_for_humidifier(
     }
     if has_water_level:
         expected.add(f"vivosun_growhub_{_DEV_ID}_waterLv")
+    if model == "VSHUMH05":
+        expected.add(f"vivosun_growhub_{_DEV_ID}_hmdf.lv")
     assert len(added) == len(expected)
     assert {entity.unique_id for entity in added} == expected
 

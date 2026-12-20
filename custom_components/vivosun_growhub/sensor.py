@@ -26,6 +26,7 @@ from .const import (
     DOMAIN,
     DWC_WATER_LEVEL_SCALE_FACTOR,
     SENSOR_KEY_HEATER_OUTPUT,
+    SENSOR_KEY_HUMIDIFIER_OUTPUT,
     SENSOR_UNAVAILABLE_SENTINEL,
     TEMP_SCALE_FACTOR,
     WATER_LEVEL_SCALE_FACTOR,
@@ -192,6 +193,14 @@ _ALL_SENSOR_DESCRIPTIONS: tuple[VivosunSensorDescription, ...] = (
         icon="mdi:radiator",
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
+    ),
+    VivosunSensorDescription(
+        key="humidifier_output",
+        name="Humidifier Output",
+        channel_key=SENSOR_KEY_HUMIDIFIER_OUTPUT,
+        quantity="output_level",
+        icon="mdi:air-humidifier",
+        native_unit_of_measurement=PERCENTAGE,
     ),
     VivosunSensorDescription(
         key="core_temperature",

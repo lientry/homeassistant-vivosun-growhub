@@ -82,6 +82,7 @@ SENSOR_KEY_WATER_LEVEL = "waterLv"
 SENSOR_KEY_WATER_TEMP = "waterT"
 # Standalone AeroFlux point-log telemetry: live heater output in % (0 = idle).
 SENSOR_KEY_HEATER_OUTPUT = "heat.lv"
+SENSOR_KEY_HUMIDIFIER_OUTPUT = "hmdf.lv"
 
 SENSOR_CHANNEL_KEYS = (
     SENSOR_KEY_INSIDE_TEMP,
