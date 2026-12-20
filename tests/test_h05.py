@@ -139,7 +139,14 @@ async def test_h05_orders_recipe_reports_independently(hass: HomeAssistant) -> N
     manual = {"reported": {"hmdf": {"mode": 0, "inPlan": 0, "manu": {"lv": 70}}}}
     recipe = {"reported": {"hmdf": {"inPlan": 1}}}
     try:
+        await receive(10, {"desired": {"hmdf": {"mode": 0}}})
+        await coordinator._disconnect_mqtt_client()
+        coordinator._mqtt_client = MagicMock(is_connected=True, disconnect=AsyncMock())
+        await receive(9, manual, "get/accepted")
+        with pytest.raises(ServiceValidationError):
+            await unit.async_turn_off()
         await receive(10, manual, "get/accepted")
+        assert unit.is_on
         await receive(12, {"desired": {"hmdf": {"inPlan": 0}}})
         await receive(11, recipe)
         with pytest.raises(ServiceValidationError):
@@ -176,6 +183,16 @@ async def test_h05_orders_recipe_reports_independently(hass: HomeAssistant) -> N
         assert unit.target_humidity == 55
         await receive(26, {"reported": None}, "get/accepted")
         assert unit.mode is None
+        await receive(27, recipe)
+        await receive(30, {"reported": {"connected": 1}})
+        await coordinator._disconnect_mqtt_client()
+        coordinator._mqtt_client = MagicMock(is_connected=True, disconnect=AsyncMock())
+        await receive(28, manual)
+        await receive(29, manual, "update/documents")
+        with pytest.raises(ServiceValidationError):
+            await unit.async_turn_off()
+        await receive(31, manual)
+        assert unit.is_on
         publish.assert_awaited_once()
     finally:
         await coordinator.async_shutdown()

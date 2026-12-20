@@ -22,8 +22,8 @@ class H05Reports:
     _snapshot: int = -1
     _fields: dict[str, tuple[int, object]] = field(default_factory=dict)
 
-    def disconnect(self) -> None:
-        self._snapshot = max((version for version, _ in self._fields.values()), default=self._snapshot)
+    def disconnect(self, shadow_version: int) -> None:
+        self._snapshot = max(self._snapshot, shadow_version)
         self._fields.clear()
 
     def apply(self, version: int, values: Mapping[str, object], *, full: bool) -> dict[str, object]:

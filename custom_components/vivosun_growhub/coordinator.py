@@ -2360,9 +2360,13 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if mqtt_client is not None:
             for thing, boundary in self._shadow_route_boundaries.items():
                 boundary.retire(self._shadow_versions.get(thing))
-            for device, route in self._routed_devices(self._devices):
-                if device.device_type != "controller":
-                    continue
+        had_h05 = False
+        for device, route in self._routed_devices(self._devices):
+            if device.model_token == MODEL_H05:
+                self._h05_reports[device.device_id].disconnect(self._shadow_versions.get(route.thing, -1))
+                if self._shadow_states.get(device.device_id, {}).pop("hmdf", None):
+                    had_h05 = True
+            elif mqtt_client is not None and device.device_type == "controller":
                 previous = self._manual_fact_recovery.get(device.device_id)
                 versions = (self._shadow_versions.get(route.thing), previous.retired_version if previous else None)
                 self._manual_fact_recovery[device.device_id] = _ManualFactRecovery(
@@ -2372,11 +2376,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._subscribed_routes.clear()
         self._e42ap_reported.clear()
         self._shadow_versions.clear()
-        had_h05 = False
-        for device_id, h05 in self._h05_reports.items():
-            h05.disconnect()
-            if self._shadow_states.get(device_id, {}).pop("hmdf", None):
-                had_h05 = True
         self._invalidate_a22()
         had_pending = bool(self._pending_fields)
         for pending in self._pending_fields.values():
