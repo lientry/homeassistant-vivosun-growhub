@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from itertools import permutations
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,10 +12,21 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.vivosun_growhub import humidifier, number
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
+from custom_components.vivosun_growhub.h05 import H05Reports
 from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
+
+
+@pytest.mark.parametrize("full_off", [False, True])
+def test_h05_remembers_latest_positive_level_without_reversing_off(full_off: bool) -> None:
+    for order in permutations([(10, 70), (11, 85), (12, 0)]):
+        reports = H05Reports()
+        for version, level in order:
+            state = reports.apply(version, {"manual_level": level}, full=full_off and version == 12)
+        assert state == {"manual_level": 0}
+        assert reports.restore_level == 85
 
 
 async def test_h05_reported_controls(hass: HomeAssistant) -> None:
@@ -115,6 +127,12 @@ async def test_h05_reported_controls(hass: HomeAssistant) -> None:
         assert unit.target_humidity is None
         await unit.async_set_humidity(55)
         sent({"auto": {"tHumi": 5500}})
+        await report(19, {"mode": 0, "inPlan": 0, "manu": {"lv": 0}}, topic="get")
+        await report(18, {"manu": {"lv": 85}})
+        await report(17, {"manu": {"lv": 40}})
+        assert unit.is_on is False and mist.native_value == 0
+        await unit.async_turn_on()
+        sent({"mode": 0, "manu": {"lv": 85}})
     finally:
         await entry._async_process_on_unload(hass)
         await coordinator.async_shutdown()
