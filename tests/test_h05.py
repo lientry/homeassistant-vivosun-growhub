@@ -95,6 +95,87 @@ async def test_h05_reported_controls(hass: HomeAssistant) -> None:
         assert mist.available
         await coordinator._disconnect_mqtt_client()
         assert not mist.available and unit.mode is None
+        with pytest.raises(ServiceValidationError, match="connected"):
+            await unit.async_turn_on()
+        coordinator._mqtt_client = MagicMock(is_connected=True, disconnect=AsyncMock())
+        await report(10, {"mode": 0, "inPlan": 0, "manu": {"lv": 50}})
+        assert not mist.available and unit.mode is None
+        await report(12, {"mode": 0, "manu": {"lv": 0}}, topic="get")
+        with pytest.raises(ServiceValidationError):
+            await unit.async_turn_on()
+        await report(13, {"manu": {"lv": 90}}, "desired")
+        await report(14, {"mode": 0, "inPlan": 0, "manu": {"lv": 0}}, topic="get")
+        assert unit.is_on is False and mist.native_value == 0
+        await unit.async_turn_on()
+        sent({"mode": 0, "manu": {"lv": 70}})
+        await report(15, {"mode": 2, "inPlan": 0, "auto": {"tHumi": 5800}}, topic="get")
+        with pytest.raises(ServiceValidationError):
+            await unit.async_set_humidity(55)
+        await report(16, {"mode": 2, "inPlan": 0, "auto": {"vpdSwit": 0}}, topic="get")
+        assert unit.target_humidity is None
+        await unit.async_set_humidity(55)
+        sent({"auto": {"tHumi": 5500}})
     finally:
         await entry._async_process_on_unload(hass)
+        await coordinator.async_shutdown()
+
+
+async def test_h05_orders_recipe_reports_independently(hass: HomeAssistant) -> None:
+    coordinator = VivosunCoordinator(hass, object(), email="test", password="test")
+    route = MqttRoute("synthetic-VSHUMH05-1", "prefix/h05")
+    coordinator._devices = [DeviceInfo("h05", "VSHUMH05", route, "H05", True, 1, "humidifier")]
+    coordinator._build_topic_maps()
+    coordinator._mqtt_client = MagicMock(is_connected=True, disconnect=AsyncMock())
+    publish = coordinator.async_publish_shadow_update = AsyncMock()
+    unit = humidifier.VivosunH05HumidifierEntity(coordinator, "h05")
+
+    async def receive(version: int, state: dict[str, object], topic: str = "update/accepted") -> None:
+        body = {"version": version, "state": state}
+        await coordinator._handle_mqtt_publish(
+            f"$aws/things/{route.thing}/shadow/{topic}",
+            json.dumps({"current": body} if topic == "update/documents" else body).encode(), 1,
+        )
+
+    manual = {"reported": {"hmdf": {"mode": 0, "inPlan": 0, "manu": {"lv": 70}}}}
+    recipe = {"reported": {"hmdf": {"inPlan": 1}}}
+    try:
+        await receive(10, manual, "get/accepted")
+        await receive(12, {"desired": {"hmdf": {"inPlan": 0}}})
+        await receive(11, recipe)
+        with pytest.raises(ServiceValidationError):
+            await unit.async_turn_off()
+        await receive(13, manual, "update/documents")
+        assert unit.is_on
+        await receive(16, {"reported": {"hmdf": {"manu": {"lv": 85}}}})
+        await receive(15, {"reported": {"connected": 1}})
+        await receive(14, recipe)
+        await receive(13, manual)
+        with pytest.raises(ServiceValidationError):
+            await unit.async_turn_off()
+        await receive(17, {"reported": {}}, "update/documents")
+        await receive(16, manual)
+        assert unit.mode is None
+        with pytest.raises(ServiceValidationError):
+            await unit.async_turn_off()
+        await receive(20, {"reported": {"hmdf": {"inPlan": 1}}})
+        await receive(19, manual, "get/accepted")
+        assert unit.mode is None
+        publish.assert_not_awaited()
+        await receive(21, {"reported": {"hmdf": {"inPlan": 0}}})
+        await unit.async_turn_off()
+        publish.assert_awaited_once_with(
+            {"state": {"desired": {"hmdf": {"mode": 0, "manu": {"lv": 0}}}}}, device_id="h05",
+        )
+        await receive(22, {"reported": {"hmdf": {"mode": 2, "auto": {"vpdSwit": 0}}}})
+        await receive(24, {"reported": {"hmdf": {"auto": {"tHumi": 5500}}}})
+        await receive(23, {"reported": {"hmdf": {"auto": {"vpdSwit": 1}}}})
+        assert unit.target_humidity is None
+        with pytest.raises(ServiceValidationError):
+            await unit.async_set_humidity(60)
+        await receive(25, {"reported": {"hmdf": {"auto": {"vpdSwit": 0}}}})
+        assert unit.target_humidity == 55
+        await receive(26, {"reported": None}, "get/accepted")
+        assert unit.mode is None
+        publish.assert_awaited_once()
+    finally:
         await coordinator.async_shutdown()

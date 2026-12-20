@@ -207,11 +207,12 @@ class VivosunH05HumidifierEntity(VivosunHumidifierEntity):
             return level > 0 if type(level) is int and 0 <= level <= 100 else None
         return True if self.mode is not None else None
 
+    def _uses_humidity_target(self) -> bool:
+        return self.mode == "auto" and self._hmdf_state().get("vpd") == 0
+
     @property
     def target_humidity(self) -> float | None:
-        if self.mode != "auto" or self._hmdf_state().get("vpd") != 0:
-            return None
-        return super().target_humidity
+        return super().target_humidity if self._uses_humidity_target() else None
 
     async def async_turn_on(self, **kwargs: object) -> None:
         if self.is_on and h05.writable(self.coordinator, self._device_id):
@@ -222,14 +223,14 @@ class VivosunH05HumidifierEntity(VivosunHumidifierEntity):
         await h05.send(self.coordinator, self._device_id, mode=0, manu={"lv": 0})
 
     async def async_set_humidity(self, humidity: int) -> None:
-        if self.target_humidity is None or not 0 <= humidity <= 100:
+        if not self._uses_humidity_target() or not 0 <= humidity <= 100:
             raise ServiceValidationError("Set a humidity target only in humidity-controlled Auto mode")
         await h05.send(self.coordinator, self._device_id, auto={"tHumi": humidity * TEMP_SCALE_FACTOR})
 
     async def async_set_mode(self, mode: str) -> None:
         if mode not in h05.MODES:
             raise ServiceValidationError("Unsupported H05 mode")
-        settings = {"manu": {"lv": self._hmdf_state().get("last_manual_level", 35)}} if mode == "manual" else {}
+        settings = {"manu": {"lv": self.coordinator.h05_restore_level(self._device_id)}} if mode == "manual" else {}
         await h05.send(self.coordinator, self._device_id, mode=h05.MODES[mode], **settings)
 
 

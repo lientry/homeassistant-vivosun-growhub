@@ -154,7 +154,6 @@ class HumidifierState(TypedDict, total=False):
     on: bool
     level: int | None
     manual_level: int | None
-    last_manual_level: int
     in_plan: int | None
     vpd: int | None
     mode: int | None
@@ -694,8 +693,6 @@ def _parse_hmdf_state(hmdf: dict[str, object]) -> HumidifierState:
         result["in_plan"] = _as_int(hmdf["inPlan"])
     if "manu" in hmdf and (manu is None or SHADOW_KEY_LEVEL in manu):
         result["manual_level"] = manual_level
-        if manual_level is not None and 0 < manual_level <= 100:
-            result["last_manual_level"] = manual_level
     if "on" in hmdf:
         result["on"] = _as_bool(hmdf["on"])
     if SHADOW_KEY_LEVEL in hmdf or manual_level is not None:

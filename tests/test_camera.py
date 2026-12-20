@@ -182,8 +182,10 @@ async def test_optional_camera_test_is_limited_to_the_selected_lan_camera(
     check = AsyncMock(side_effect=HomeAssistantError("stream not configured"))
     monkeypatch.setattr(stream, "async_check_stream_client_error", check)
     camera = _second_camera()
-    for address in ("127.0.0.1", "169.254.1.1", "8.8.8.8", "::1", "fe80::1%eth0"):
+    for address in ("127.0.0.1", "169.254.1.1", "8.8.8.8", "::1", "fe80::1"):
         assert await camera_ip_error(hass, camera, address, test=True) == "camera_lan_only"
+    for test in (False, True):
+        assert await camera_ip_error(hass, camera, "fe80::1%eth0", test=test) == "invalid_ip"
     assert await camera_ip_error(hass, camera, "", test=True) is None
     assert await camera_ip_error(hass, camera, "10.0.0.2", test=False) is None
     missing = DeviceInfo("test", "", None, "GrowCam", True, 1, "camera")

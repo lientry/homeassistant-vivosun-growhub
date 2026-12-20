@@ -31,13 +31,15 @@ def camera_source(camera: DeviceInfo, address: str) -> str | None:
 async def camera_ip_error(hass: HomeAssistant, camera: DeviceInfo, address: str, *, test: bool) -> str | None:
     if not address:
         return None
+    if "%" in address:
+        return "invalid_ip"
     try:
         ip = ip_address(address)
     except ValueError:
         return "invalid_ip"
     if not test:
         return None
-    if not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_reserved or "%" in address:
+    if not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_reserved:
         return "camera_lan_only"
     source = camera_source(camera, address)
     if source is None:
