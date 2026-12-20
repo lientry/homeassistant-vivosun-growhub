@@ -10,7 +10,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.vivosun_growhub.const import CONF_CAMERA_IPS, DOMAIN, OPTION_SUPPORT_CAPTURE_ENABLED
 from custom_components.vivosun_growhub.diagnostics import async_get_config_entry_diagnostics
-from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
+from custom_components.vivosun_growhub.models import DeviceInfo, Firmware, MqttRoute, RuntimeData
 from custom_components.vivosun_growhub.support_capture import (
     SupportCaptureManager,
     summarize_rest_telemetry,
@@ -57,6 +57,9 @@ class _CoordinatorStub:
     @property
     def devices(self) -> list[DeviceInfo]:
         return getattr(self, "_devices", [self.device])
+
+    def firmware_for(self, device_id: str) -> Firmware | None:
+        return Firmware(12, "1.8.1", "1.8.5") if device_id == self.device.device_id else None
 
     def support_capture_snapshot(self) -> dict[str, object]:
         return {
@@ -136,9 +139,14 @@ async def test_diagnostics_redacts_sensitive_values(
     discovered_devices = cast("list[dict[str, object]]", result["discovered_devices"])
     assert len(discovered_devices) == 2
     assert discovered_devices[0]["device_type"] == "controller"
+    assert discovered_devices[0]["model"] == "VSCTLE42A"
+    assert discovered_devices[0]["installed_version"] == "1.8.1"
+    assert discovered_devices[0]["latest_version"] == "1.8.5"
     assert discovered_devices[0]["is_primary"] is True
     assert discovered_devices[0]["device_id"] != "device-123456"
     assert discovered_devices[1]["device_type"] == "camera"
+    assert discovered_devices[1]["installed_version"] is None
+    assert discovered_devices[1]["latest_version"] is None
     assert discovered_devices[1]["is_primary"] is False
     assert result["skipped_devices"] == []
     camera_configuration = cast("dict[str, object]", result["camera_configuration"])

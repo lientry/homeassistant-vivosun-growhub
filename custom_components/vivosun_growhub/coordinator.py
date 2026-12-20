@@ -26,7 +26,7 @@ from .a22 import (
     make_a22_mode_change,
     read_a22_settings,
 )
-from .api import VivosunApiClient
+from .api import VivosunApiClient, is_firmware_version
 from .aws_auth import AWS_CREDENTIAL_REFRESH_SKEW, AwsAuthClient, AwsCredentials
 from .const import (
     CFAN_LEVEL_MAP,
@@ -62,11 +62,13 @@ from .garden_topology import GardenTopology, garden_membership
 from .gardens import GardenPlanRead
 from .h05 import H05Reports
 from .model_metadata import support_capture_model_metadata
+from .models import Firmware
 from .mqtt_client import MQTTClient, MQTTConnectionError, MQTTError
 from .ports import A22_PORTS, E42AP_CONFIGURED_PORTS, build_manual_port_payload
 from .redaction import redact_identifier
 from .shadow import (
     ChannelSensorState,
+    ReportedFields,
     ShadowParseError,
     ShadowV1State,
     accepted_desired_light_level_timestamp,
@@ -348,6 +350,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._all_devices: list[DeviceInfo] = []
         self._garden_inventory: GardenInventory | None = None
         self._garden_topology: GardenTopology | None = None
+        self._firmware: dict[str, Firmware] = {}
         self._garden_reads: dict[int, GardenPlanRead] = {}
         self._garden_read_limit = asyncio.Semaphore(3)
         self._garden_read_tasks: dict[int, asyncio.Task[None]] = {}
@@ -380,6 +383,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # Per-device state keyed by device_id
         self._shadow_states: dict[str, dict[str, object]] = {}
         self._h05_reports: defaultdict[str, H05Reports] = defaultdict(H05Reports)
+        self._heater_reports: defaultdict[str, ReportedFields] = defaultdict(ReportedFields)
         self._shadow_versions: dict[str, int] = {}
         self._shadow_route_boundaries: dict[str, _ShadowRouteBoundary] = {}
         self._e25_selection: dict[str, int | None] = {}
@@ -520,6 +524,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         """Attach HA registry updates after bootstrap and before platforms load."""
         if self._garden_inventory is not None:
             topology.apply(self._garden_inventory, self._all_devices)
+            for device_id, firmware in self._firmware.items():
+                topology.update_firmware(device_id, firmware.installed)
         self._garden_topology = topology
 
     def async_add_discovery_listener(
@@ -664,7 +670,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._devices.clear()
             self._camera_devices.clear()
             self._shadow_states.clear()
+            self._firmware.clear()
             self._h05_reports.clear()
+            self._heater_reports.clear()
             self._e42ap_reported.clear()
             self._e25_selection.clear()
             self._e25_selection_provenance.clear()
@@ -2152,7 +2160,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         for fields in (self._has_reported_fields, self._locally_commanded_fields):
             fields.difference_update(key for key in tuple(fields) if key[0] == device_id)
         self._shadow_states.pop(device_id, None)
+        self._firmware.pop(device_id, None)
         self._h05_reports.pop(device_id, None)
+        self._heater_reports.pop(device_id, None)
         _discard_device_entries(self._e42ap_reported, device_id)
         self._confirmed_spectrum.pop(device_id, None)
         self._spectrum_report_provenance.pop(device_id, None)
@@ -2354,18 +2364,26 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if track and still_current():
             self._subscribed_routes.add(route)
 
+    def _control_reports(self, device: DeviceInfo) -> tuple[str, ReportedFields] | None:
+        if device.model_token == MODEL_H05:
+            return "hmdf", self._h05_reports[device.device_id]
+        if device.heater_uses_state_power:
+            return "heat", self._heater_reports[device.device_id]
+        return None
+
     async def _disconnect_mqtt_client(self) -> None:
         mqtt_client = self._mqtt_client
         self._mqtt_client = None
         if mqtt_client is not None:
             for thing, boundary in self._shadow_route_boundaries.items():
                 boundary.retire(self._shadow_versions.get(thing))
-        had_h05 = False
+        had_controls = False
         for device, route in self._routed_devices(self._devices):
-            if device.model_token == MODEL_H05:
-                self._h05_reports[device.device_id].disconnect(self._shadow_versions.get(route.thing, -1))
-                if self._shadow_states.get(device.device_id, {}).pop("hmdf", None):
-                    had_h05 = True
+            if controls := self._control_reports(device):
+                channel, fields = controls
+                fields.disconnect(self._shadow_versions.get(route.thing, -1))
+                if self._shadow_states.get(device.device_id, {}).pop(channel, None):
+                    had_controls = True
             elif mqtt_client is not None and device.device_type == "controller":
                 previous = self._manual_fact_recovery.get(device.device_id)
                 versions = (self._shadow_versions.get(route.thing), previous.retired_version if previous else None)
@@ -2392,7 +2410,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         for receipt in self._already_confirmed_tokens.values():
             receipt.timeout.cancel()
         self._already_confirmed_tokens.clear()
-        if had_pending or had_ai_state or had_x42_values or had_h05:
+        if had_pending or had_ai_state or had_x42_values or had_controls:
             self._notify_shadow_changed()
         if mqtt_client is not None:
             await mqtt_client.disconnect()
@@ -2453,6 +2471,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     if device is None or device.mqtt_route is None:
                         return
                     reported = extract_shadow_reported(document)
+                    controls = self._control_reports(device)
                     try:
                         parsed_shadow = parse_shadow_document(
                             document, heater_uses_state_power=device.heater_uses_state_power,
@@ -2460,7 +2479,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     except ShadowParseError:
                         body = document.get("current", document)
                         state = body.get("state") if isinstance(body, dict) else None
-                        if not ((is_x42(device) or device.model_token == MODEL_H05)
+                        if not ((is_x42(device) or controls is not None)
                                 and isinstance(state, dict) and state.get("reported") is None
                                 and topic.endswith(("/get/accepted", "/update/documents"))):
                             raise
@@ -2480,18 +2499,27 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         return
                     if not self._accept_shadow_route_document(device_id, device.mqtt_route.thing, document, topic):
                         return
-                    if device.model_token == MODEL_H05:
-                        body = document.get("current", document)
-                        version = body.get("version") if isinstance(body, dict) else None
-                        changes = parsed_shadow.pop("hmdf", None)
+                    body = document.get("current", document)
+                    version = body.get("version") if isinstance(body, dict) else None
+                    if reported is not None and type(version) is int and version >= 0:
+                        self._record_firmware(device_id, version, reported.get("netVer"))
+                    if controls is not None:
+                        channel, fields = controls
+                        changes = (parsed_shadow.pop("heat", None) if channel == "heat"
+                                   else parsed_shadow.pop("hmdf", None))
                         full = topic.endswith(("/get/accepted", "/update/documents"))
-                        has_report = reported is not None and "hmdf" in reported
+                        has_report = reported is not None and channel in reported
                         if type(version) is int and version >= 0 and (full or has_report):
-                            values = self._h05_reports[device_id].apply(
+                            values = fields.apply(
                                 version, changes if has_report and changes is not None else {},
                                 full=full or changes is None,
                             )
-                            self._shadow_states.setdefault(device_id, {})["hmdf"] = values
+                            self._shadow_states.setdefault(device_id, {})[channel] = values
+                        elif (device.heater_uses_state_power and has_report and changes is not None
+                              and "state" in changes and device.mqtt_route.thing not in self._shadow_versions):
+                            self._shadow_states.setdefault(device_id, {})["heat"] = fields.apply(
+                                -1, {"state": changes.get("state")}, full=True,
+                            )
                     if topic.endswith("/update/accepted"):
                         self._a22_accept_ack(device_id, document)
                     self._record_a22_reported(device_id, document, topic)
@@ -3068,6 +3096,30 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if not isinstance(decoded, dict):
             raise ValueError("MQTT payload root must be an object")
         return cast("dict[str, object]", decoded)
+
+    def firmware_for(self, device_id: str) -> Firmware | None:
+        device = self.get_device(device_id)
+        if device is None or device.mqtt_route is None:
+            return None
+        return self._firmware.get(device_id)
+
+    async def async_firmware_offer(self, device_id: str, installed: str) -> str | None:
+        return await self._authenticated_read(
+            lambda tokens: self._api.get_firmware_version(tokens, device_id, installed)
+        )
+
+    def _record_firmware(self, device_id: str, version: int, firmware: object) -> None:
+        if not is_firmware_version(firmware):
+            return
+        previous = self._firmware.get(device_id)
+        if previous is not None and version <= previous.shadow_version:
+            return
+        if previous is not None and previous.installed == firmware:
+            previous.shadow_version = version
+            return
+        self._firmware[device_id] = Firmware(version, firmware)
+        if self._garden_topology is not None:
+            self._garden_topology.update_firmware(device_id, firmware)
 
     def _merge_shadow_state(self, device_id: str, state: ShadowV1State) -> None:
         device_shadow = self._shadow_states.setdefault(device_id, {})

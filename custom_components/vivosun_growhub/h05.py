@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from homeassistant.exceptions import ServiceValidationError
 
 from .devices import MODEL_H05
 from .entity_helpers import is_entity_available, shadow_slice
+from .shadow import ReportedFields
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -16,17 +17,14 @@ if TYPE_CHECKING:
 MODES = {"manual": 0, "cycle": 1, "auto": 2}
 
 
-@dataclass(slots=True)
-class H05Reports:
+@dataclass
+class H05Reports(ReportedFields):
     restore_level: int = 35
     _restore_version: int = -1
-    _snapshot: int = -1
-    _fields: dict[str, tuple[int, object]] = field(default_factory=dict)
 
     def disconnect(self, shadow_version: int) -> None:
-        self._snapshot = max(self._snapshot, shadow_version)
+        super().disconnect(shadow_version)
         self._restore_version = max(self._restore_version, self._snapshot)
-        self._fields.clear()
 
     def apply(self, version: int, values: Mapping[str, object], *, full: bool) -> dict[str, object]:
         level = values.get("manual_level")
@@ -36,16 +34,7 @@ class H05Reports:
             self.restore_level = level
             self._restore_version = version
 
-        if full and version >= self._snapshot:
-            self._snapshot = version
-            self._fields = {key: item for key, item in self._fields.items() if item[0] > version}
-        if version > self._snapshot or (full and version == self._snapshot):
-            for key, value in values.items():
-                previous = self._fields.get(key)
-                if previous is not None and previous[0] >= version:
-                    continue
-                self._fields[key] = (version, value)
-        return {key: value for key, (_, value) in self._fields.items()}
+        return super().apply(version, values, full=full)
 
 
 def writable(coordinator: VivosunCoordinator, device_id: str) -> bool:

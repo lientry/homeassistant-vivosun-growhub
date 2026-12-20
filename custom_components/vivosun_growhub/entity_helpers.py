@@ -27,6 +27,19 @@ def build_device_info(coordinator: VivosunCoordinator, device_id: str) -> Device
     )
 
 
+def control_attributes(state: Mapping[str, object], primary: str) -> dict[str, object]:
+    basis = state.get("vpd")
+    if type(basis) is not int or basis not in (0, 1):
+        return {}
+    if basis == 0:
+        return {"control_basis": primary}
+    attrs: dict[str, object] = {"control_basis": "vpd"}
+    target = state.get("target_vpd")
+    if type(target) is int and 0 <= target <= 2000:
+        attrs["target_vpd_kpa"] = target / 100
+    return attrs
+
+
 def is_entity_available(coordinator: VivosunCoordinator, device_id: str) -> bool:
     """Return availability based on MQTT state and per-device shadow connectivity."""
     if not coordinator.is_mqtt_connected:

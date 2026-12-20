@@ -20,7 +20,7 @@ from .const import (
 )
 from .coordinator import VivosunCoordinator
 from .discovery import watch_devices
-from .entity_helpers import build_device_info, is_entity_available, sensor_slice, shadow_slice
+from .entity_helpers import build_device_info, control_attributes, is_entity_available, sensor_slice, shadow_slice
 from .shadow import (
     build_aircd_func_payload,
     build_aircd_on_payload,
@@ -106,7 +106,7 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
     def hvac_mode(self) -> HVACMode | None:
         if self._uses_state_power():
             state = self._heat_value("state")
-            if self._paired and state not in (0, 1):
+            if type(state) is not int or state not in (0, 1):
                 return None
             on = state == 1
         else:
@@ -117,7 +117,10 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
     def hvac_action(self) -> HVACAction | None:
         if self._paired and self.coordinator.x42_ai_active(self._device_id) is not False:
             return None
-        if self.hvac_mode == HVACMode.OFF:
+        mode = self.hvac_mode
+        if mode is None:
+            return None
+        if mode == HVACMode.OFF:
             return HVACAction.OFF
         if self._uses_state_power():
             if not self._paired:
@@ -131,6 +134,8 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
 
     @property
     def native_target_temperature(self) -> float | None:
+        if not self._uses_temperature():
+            return None
         target = self._heat_value("target_temp")
         return target / TEMP_SCALE_FACTOR if type(target) is int and target != SENSOR_UNAVAILABLE_SENTINEL else None
 
@@ -153,6 +158,8 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
     @property
     def supported_features(self) -> ClimateEntityFeature:
         if not self._paired:
+            if not self._uses_temperature():
+                return _EXPLICIT_TURN_FEATURES
             features = _EXPLICIT_TURN_FEATURES | ClimateEntityFeature.TARGET_TEMPERATURE
             return features | ClimateEntityFeature.PRESET_MODE if self.preset_modes else features
         if self._limits() is not None and self.coordinator.x42_has(self._device_id, ("heat", "tTemp")):
@@ -178,10 +185,19 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
+        attrs: dict[str, object] = {}
+        if not self._paired and self._uses_state_power():
+            state = shadow_slice(self.coordinator, self._device_id, "heat")
+            if state.get("in_plan") == 0:
+                attrs = control_attributes(state, "temperature")
+            if attrs.get("control_basis") == "vpd":
+                low, high = state.get("min_temp"), state.get("max_temp")
+                if type(low) is int and type(high) is int and 0 <= low <= high <= 4000:
+                    attrs.update(vpd_min_temperature_c=low / 100, vpd_max_temperature_c=high / 100)
         level = self._heat_value("level")
-        if not isinstance(level, int) or (self._paired and not 0 <= level <= 100):
-            return {}
-        return {"reported_level" if self._paired else "level": level}
+        if type(level) is int and (not self._paired or 0 <= level <= 100):
+            attrs["reported_level" if self._paired else "level"] = level
+        return attrs
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         on = hvac_mode == HVACMode.HEAT
@@ -211,6 +227,8 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
                 round_to_step=self.coordinator.hass.config.units.temperature_unit == UnitOfTemperature.FAHRENHEIT,
             )
             return
+        if not self._uses_temperature():
+            raise ServiceValidationError("The heater must report Temperature control outside a recipe")
         target = round(temperature * TEMP_SCALE_FACTOR)
         payload = build_heat_ttemp_payload(target) if self._uses_state_power() else build_heat_target_payload(target)
         await self.coordinator.async_publish_shadow_update(payload, device_id=self._device_id)
@@ -223,6 +241,11 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
             await self.coordinator.async_publish_shadow_update(
                 build_heat_mode_payload(modes[preset_mode]), device_id=self._device_id,
             )
+
+    def _uses_temperature(self) -> bool:
+        return self._paired or not self._uses_state_power() or (
+            self._heat_value("vpd") == 0 and self._heat_value("in_plan") == 0
+        )
 
     def _heat_value(self, field: str) -> object:
         if self._paired:

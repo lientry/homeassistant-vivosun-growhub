@@ -22,7 +22,9 @@ E42AP_CONFIGURED_PORTS = {
     "sgslDev": "Light Port Device",
 }
 E42AP_CONFIGURED_DEVICES = {0: "Not Connected", 2: "Light", 5: "Duct Fan", 11: "Circulation Fan"}
-E25_CONFIGURED_DEVICES = {0: "Not Connected", 2: "Light", 4: "Circulation Fan", 5: "Duct Fan", 11: "Circulation Fan"}
+E25_CONFIGURED_DEVICES = {
+    0: "Not Connected", 2: "Light", 4: "Circulation Fan", 5: "Duct Fan", 11: "Circulation Fan", 12: "Light",
+}
 
 
 def configured_port_device(value: object, devices: Mapping[int, str]) -> str | None:

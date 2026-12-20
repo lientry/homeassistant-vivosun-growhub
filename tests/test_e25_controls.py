@@ -50,6 +50,7 @@ OPTIONS = {
     4: frozenset({"cFan"}),
     5: frozenset({"dFan"}),
     11: frozenset({"cFan"}),
+    12: frozenset({"light"}),
 }
 
 
@@ -129,7 +130,8 @@ async def test_reported_e25_selection_enables_exact_terminals(
             if coordinator.supports_control(DEVICE.device_id, channel)} == expected
 
 
-async def test_e25_program_select_lifecycle_and_deselected_commands(hass: HomeAssistant) -> None:
+@pytest.mark.parametrize("light_code", [2, 12])
+async def test_e25_program_select_lifecycle_and_deselected_commands(hass: HomeAssistant, light_code: int) -> None:
     coordinator = _coordinator(hass)
     entry = MockConfigEntry(
         domain=DOMAIN, title="E25", data={}, options={OPTION_SPECTRUM_CONTROLLERS: [DEVICE.device_id]},
@@ -162,14 +164,14 @@ async def test_e25_program_select_lifecycle_and_deselected_commands(hass: HomeAs
             {"state": {"desired": {"cFan": {"mode": 1}}}}, device_id=DEVICE.device_id,
         )
         coordinator.async_publish_shadow_update.reset_mock()
-        await _report(coordinator, 2, version=2, timestamp=200, desired=True)
+        await _report(coordinator, light_code, version=2, timestamp=200, desired=True)
         await hass.async_block_till_done()
         assert not platform.entities
         await coordinator._handle_mqtt_publish(
             TOPIC + "get/accepted",
             json.dumps({
                 "version": 3,
-                "state": {"reported": {"ctrlTyp": 2, "light": {"mode": 0, "inPlan": 0, "spec": 50}}},
+                "state": {"reported": {"ctrlTyp": light_code, "light": {"mode": 0, "inPlan": 0, "spec": 50}}},
                 "metadata": {"reported": {"ctrlTyp": {"timestamp": 300}}},
             }).encode(), 0,
         )
@@ -211,10 +213,10 @@ async def test_e25_program_select_lifecycle_and_deselected_commands(hass: HomeAs
             await spectrum.async_select_option("Bloom")
         coordinator.async_publish_shadow_update.assert_not_awaited()
 
-        await _report(coordinator, 2, version=3, timestamp=300)
+        await _report(coordinator, light_code, version=3, timestamp=300)
         await hass.async_block_till_done()
         assert not platform.entities
-        await _report(coordinator, 2, version=5, timestamp=500)
+        await _report(coordinator, light_code, version=5, timestamp=500)
         await hass.async_block_till_done()
         assert platform.entities[entity_id] is not select
         assert isinstance(platform.entities[spectrum_id], VivosunSpectrumSelect)
@@ -298,6 +300,22 @@ async def test_new_e25_selection_withdraws_stale_terminal_and_recovers(
         await hass.async_block_till_done()
         assert len(fan_platform.entities) == 1
         assert isinstance(next(iter(fan_platform.entities.values())), VivosunCirculationFanEntity)
+
+
+async def test_e25_light_only_selection_retains_light_and_withdraws_fan(hass: HomeAssistant) -> None:
+    coordinator = _coordinator(hass)
+    async with _platforms(hass, coordinator) as (_, fans, lights):
+        await _report(coordinator, 2)
+        await hass.async_block_till_done()
+        light, = lights.entities.values()
+        assert len(fans.entities) == 1
+        await _report(coordinator, 12, version=2, timestamp=200)
+        await hass.async_block_till_done()
+        assert not fans.entities
+        assert lights.entities[light.entity_id] is light
+        coordinator.async_publish_shadow_update.assert_not_awaited()
+        coordinator.async_publish_light_level.assert_not_awaited()
+        coordinator.async_publish_selected_fan_level.assert_not_awaited()
 
 
 @pytest.mark.parametrize("fan_code", [4, 11])

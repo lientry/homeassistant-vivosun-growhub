@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypedDict, cast
 
 from .const import (
@@ -33,6 +34,8 @@ from .const import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from .mqtt_client import ReceivedPublish
 
 _SUPPORTED_REPORTED_ROOT_KEYS: frozenset[str] = frozenset(
@@ -86,6 +89,28 @@ _DFAN_AUTO_FIELDS: frozenset[str] = frozenset(
 
 class ShadowParseError(ValueError):
     """Raised when inbound shadow/channel payloads cannot be parsed."""
+
+
+@dataclass(slots=True)
+class ReportedFields:
+    _snapshot: int = -1
+    _fields: dict[str, tuple[int, object]] = field(default_factory=dict)
+
+    def disconnect(self, shadow_version: int) -> None:
+        self._snapshot = max(self._snapshot, shadow_version)
+        self._fields.clear()
+
+    def apply(self, version: int, values: Mapping[str, object], *, full: bool) -> dict[str, object]:
+        if full and version >= self._snapshot:
+            self._snapshot = version
+            self._fields = {key: item for key, item in self._fields.items() if item[0] > version}
+        if version > self._snapshot or (full and version == self._snapshot):
+            for key, value in values.items():
+                previous = self._fields.get(key)
+                if previous is not None and previous[0] >= version:
+                    continue
+                self._fields[key] = (version, value)
+        return {key: value for key, (_, value) in self._fields.items()}
 
 
 class LightState(TypedDict, total=False):
@@ -156,6 +181,7 @@ class HumidifierState(TypedDict, total=False):
     manual_level: int | None
     in_plan: int | None
     vpd: int | None
+    target_vpd: int | None
     mode: int | None
     water_warning: bool
     target_humidity: int | None
@@ -180,6 +206,11 @@ class HeaterState(TypedDict, total=False):
     mode: int | None
     state: int | None
     target_temp: int | None
+    vpd: int | None
+    target_vpd: int | None
+    min_temp: int | None
+    max_temp: int | None
+    in_plan: int | None
 
 
 class AirConditionerState(TypedDict, total=False):
@@ -590,11 +621,10 @@ def _extract_reported(document: dict[str, object]) -> dict[str, object]:
         desired = _as_dict(state.get("desired"))
         if desired is not None:
             # Preserve legacy desired-only startup state for other channels.
-            # Duct fan output/mode, VSeed and physical ports need real reports.
             return {key: {field: val for field, val in value.items() if field != "cycle"}
                     if key in ("light", "cFan") and isinstance(value, dict) else value
                     for key, value in desired.items()
-                    if key not in ("dFan", "seed", "usb1", "usb2", "plug1", "plug2")}
+                    if key not in ("dFan", "aircd", "seed", "usb1", "usb2", "plug1", "plug2")}
 
     raise ShadowParseError("Shadow payload does not include state.reported or state.desired")
 
@@ -707,6 +737,8 @@ def _parse_hmdf_state(hmdf: dict[str, object]) -> HumidifierState:
     auto = _as_dict(hmdf.get(SHADOW_KEY_AUTO))
     if "auto" in hmdf and (auto is None or "vpdSwit" in auto):
         result["vpd"] = _as_int(auto.get("vpdSwit")) if auto is not None else None
+    if "auto" in hmdf and (auto is None or "tVpd" in auto):
+        result["target_vpd"] = _as_int(auto.get("tVpd")) if auto is not None else None
     if auto is not None and "tHumi" in auto:
         nested_target = _normalize_sentinel_int(_as_int(auto["tHumi"]))
         if result.get("target_humidity") is None:
@@ -757,6 +789,17 @@ def _parse_heat_state(heat: dict[str, object], *, uses_state_power: bool) -> Hea
     target_key = "tTemp" if uses_state_power else "targetTemp"
     if target_key in heat:
         result["target_temp"] = _normalize_sentinel_int(_as_int(heat[target_key]))
+    if uses_state_power:
+        if "vpdSwit" in heat:
+            result["vpd"] = _as_int(heat["vpdSwit"])
+        if "inPlan" in heat:
+            result["in_plan"] = _as_int(heat["inPlan"])
+        if "tVpd" in heat:
+            result["target_vpd"] = _as_int(heat["tVpd"])
+        if "minTemp" in heat:
+            result["min_temp"] = _normalize_sentinel_int(_as_int(heat["minTemp"]))
+        if "maxTemp" in heat:
+            result["max_temp"] = _normalize_sentinel_int(_as_int(heat["maxTemp"]))
     return result
 
 

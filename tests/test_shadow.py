@@ -432,7 +432,7 @@ def test_parse_heat_state_ttemp_schema_from_standalone_aeroflux() -> None:
         }
     }
     parsed = parse_shadow_document(document, heater_uses_state_power=True)
-    assert parsed["heat"] == {"mode": 0, "state": 1, "target_temp": 1670}
+    assert parsed["heat"] == {"mode": 0, "state": 1, "target_temp": 1670, "in_plan": 0, "min_temp": 1600}
     assert parse_shadow_document(document)["heat"] == {"mode": 0, "state": 1}
 
 

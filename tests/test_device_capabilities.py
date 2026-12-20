@@ -563,9 +563,12 @@ async def test_e25_port_displays_only_accepted_selection(hass: HomeAssistant) ->
         assert port.native_value == "Circulation Fan"
         assert coordinator.selected_controls("e25") == {"cFan"}
         await report(44, "reported", 12)
-        assert port.native_value == "Unknown (12)"
+        assert port.native_value == "Light"
+        assert coordinator.selected_controls("e25") == {"light"}
+        await report(45, "reported", 13)
+        assert port.native_value == "Unknown (13)"
         assert not coordinator.selected_controls("e25")
-        await report(45, "reported", -1)
+        await report(46, "reported", -1)
         assert port.available and port.native_value == "Unknown (-1)"
         assert not coordinator.selected_controls("e25")
         await coordinator._disconnect_mqtt_client()

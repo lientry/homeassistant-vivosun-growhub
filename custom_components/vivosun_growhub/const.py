@@ -9,6 +9,7 @@ INTEGRATION_NAME = "Vivosun GrowHub"
 API_BASE_URL = "https://api-prod.next.vivosun.com"
 API_LOGIN_PATH = "/user/login"
 API_DEVICE_LIST_PATH = "/iot/device/getTotalList"
+API_FIRMWARE_PATH = "/iot/ota/url"
 API_GARDEN_LIST_PATH = "/iot/scene/getList"
 API_GARDEN_PLANS_PATH = "/iot/plan/getList"
 API_AWS_IDENTITY_PATH = "/iot/user/awsIdentity"
@@ -140,4 +141,5 @@ PLATFORMS: list[Platform] = [
     Platform.CAMERA,
     Platform.NUMBER,
     Platform.TIME,
+    Platform.UPDATE,
 ]

@@ -27,6 +27,7 @@ E25_TERMINALS: dict[int, frozenset[Control]] = {
     4: frozenset({"cFan"}),
     5: frozenset({"dFan"}),
     11: frozenset({"cFan"}),
+    12: frozenset({"light"}),
 }
 
 
