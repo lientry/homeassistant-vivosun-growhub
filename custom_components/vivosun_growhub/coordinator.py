@@ -47,6 +47,7 @@ from .devices import (
     MODEL_A22,
     MODEL_E25,
     MODEL_E42AP,
+    MODEL_H05,
     MODEL_THB1,
     MODEL_X42,
     OUTPUT_KEYS,
@@ -2363,6 +2364,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._subscribed_routes.clear()
         self._e42ap_reported.clear()
         self._shadow_versions.clear()
+        had_h05 = False
+        for device in self._devices:
+            if device.model_token == MODEL_H05 and self._shadow_states.get(device.device_id, {}).pop("hmdf", None):
+                had_h05 = True
         self._invalidate_a22()
         had_pending = bool(self._pending_fields)
         for pending in self._pending_fields.values():
@@ -2379,7 +2384,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         for receipt in self._already_confirmed_tokens.values():
             receipt.timeout.cancel()
         self._already_confirmed_tokens.clear()
-        if had_pending or had_ai_state or had_x42_values:
+        if had_pending or had_ai_state or had_x42_values or had_h05:
             self._notify_shadow_changed()
         if mqtt_client is not None:
             await mqtt_client.disconnect()
@@ -2466,6 +2471,19 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         return
                     if not self._accept_shadow_route_document(device_id, device.mqtt_route.thing, document, topic):
                         return
+                    if device.model_token == MODEL_H05:
+                        body = document.get("current", document)
+                        version = body.get("version") if isinstance(body, dict) else None
+                        if (reported is None or type(version) is not int
+                                or version != self._shadow_versions.get(device.mqtt_route.thing)):
+                            parsed_shadow.pop("hmdf", None)
+                        elif topic.endswith(("/get/accepted", "/update/documents")) or not isinstance(
+                            reported.get("hmdf", {}), dict
+                        ):
+                            previous = self._shadow_states.get(device_id, {}).pop("hmdf", None)
+                            last = previous.get("last_manual_level") if isinstance(previous, dict) else None
+                            if last is not None and "hmdf" in parsed_shadow:
+                                parsed_shadow["hmdf"].setdefault("last_manual_level", last)
                     if topic.endswith("/update/accepted"):
                         self._a22_accept_ack(device_id, document)
                     self._record_a22_reported(device_id, document, topic)

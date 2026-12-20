@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from discovery_stubs import DiscoveryCoordinatorStub
-from homeassistant.components.climate.const import HVACAction, HVACMode
+from homeassistant.components.climate.const import ClimateEntityFeature, HVACAction, HVACMode
 from homeassistant.const import UnitOfTemperature
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import EntityPlatform
@@ -422,7 +422,9 @@ _W72_REPORTED_HEAT: dict[str, object] = {
 }
 
 
-def _w72_coordinator(output: int | None = None, model: str = "VSHTW72", **heat_overrides: object) -> _StubCoordinator:
+def _aeroflux_coordinator(
+    model: str = "VSHTW72", output: int | None = None, **heat_overrides: object,
+) -> _StubCoordinator:
     coordinator = _StubCoordinator(model)
     parsed = parse_shadow_document(
         {"state": {"reported": {"connected": True, "heat": {**_W72_REPORTED_HEAT, **heat_overrides}}}},
@@ -435,22 +437,55 @@ def _w72_coordinator(output: int | None = None, model: str = "VSHTW72", **heat_o
     return coordinator
 
 
-async def test_state_power_heater_maps_state_and_ttemp() -> None:
-    entity = _make_entity(_w72_coordinator())
+@pytest.mark.parametrize("model", ["VSHTW70", "VSHTW72"])
+async def test_state_power_heater_maps_state_and_ttemp(model: str) -> None:
+    entity = _make_entity(_aeroflux_coordinator(model))
 
     assert entity.hvac_mode == HVACMode.HEAT
     assert entity.hvac_action is None
     assert entity.native_target_temperature == 16.7
     assert entity.native_current_temperature == 16.48
-    assert entity.preset_mode == "manual"
+    assert entity.preset_mode is None
 
-    off = _make_entity(_w72_coordinator(state=0))
+    off = _make_entity(_aeroflux_coordinator(model, state=0))
     assert off.hvac_mode == HVACMode.OFF
     assert off.hvac_action == HVACAction.OFF
 
 
-async def test_state_power_heater_publishes_state_and_ttemp() -> None:
-    coordinator = _w72_coordinator()
+@pytest.mark.parametrize("model", ["VSHTW70", "VSHTW72"])
+async def test_aeroflux_rejects_legacy_presets(hass: HomeAssistant, model: str) -> None:
+    coordinator = _aeroflux_coordinator(model, mode=1)
+    entity = _make_entity(coordinator)
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, "climate", {})
+    platform = EntityPlatform(
+        hass=hass, logger=logging.getLogger(__name__), domain="climate", platform_name=DOMAIN,
+        platform=None, scan_interval=timedelta(seconds=30), entity_namespace=None,
+    )
+    platform.config_entry = entry
+    try:
+        await platform.async_add_entities([entity])
+        assert not entity.supported_features & ClimateEntityFeature.PRESET_MODE
+        assert entity.supported_features & ClimateEntityFeature.TARGET_TEMPERATURE
+        assert not entity.preset_modes
+        assert entity.preset_mode is None
+        for preset in ("auto", "manual"):
+            with pytest.raises(ServiceValidationError):
+                await entity.async_set_preset_mode(preset)
+            with pytest.raises(ServiceValidationError):
+                await hass.services.async_call(
+                    "climate", "set_preset_mode", {"entity_id": entity.entity_id, "preset_mode": preset},
+                    blocking=True,
+                )
+        coordinator.async_publish_shadow_update.assert_not_awaited()
+    finally:
+        await platform.async_reset()
+
+
+@pytest.mark.parametrize("model", ["VSHTW70", "VSHTW72"])
+async def test_state_power_heater_publishes_state_and_ttemp(model: str) -> None:
+    coordinator = _aeroflux_coordinator(model)
     entity = _make_entity(coordinator)
 
     await entity.async_set_hvac_mode(HVACMode.HEAT)
@@ -488,9 +523,9 @@ async def test_heater_without_ttemp_keeps_on_and_target_temp_commands() -> None:
 
 
 async def test_state_power_heater_action_follows_output_level() -> None:
-    assert _make_entity(_w72_coordinator(output=20)).hvac_action == HVACAction.HEATING
-    assert _make_entity(_w72_coordinator(output=0)).hvac_action == HVACAction.IDLE
-    assert _make_entity(_w72_coordinator(output=None)).hvac_action is None
-    assert _make_entity(_w72_coordinator(output=80, state=0)).hvac_action == HVACAction.OFF
-    assert _make_entity(_w72_coordinator(output=20, model="VSHTW70")).hvac_action == HVACAction.HEATING
-    assert _make_entity(_w72_coordinator(output=0, model="VSHTW70")).hvac_action == HVACAction.IDLE
+    assert _make_entity(_aeroflux_coordinator(output=20)).hvac_action == HVACAction.HEATING
+    assert _make_entity(_aeroflux_coordinator(output=0)).hvac_action == HVACAction.IDLE
+    assert _make_entity(_aeroflux_coordinator(output=None)).hvac_action is None
+    assert _make_entity(_aeroflux_coordinator(output=80, state=0)).hvac_action == HVACAction.OFF
+    assert _make_entity(_aeroflux_coordinator(output=20, model="VSHTW70")).hvac_action == HVACAction.HEATING
+    assert _make_entity(_aeroflux_coordinator(output=0, model="VSHTW70")).hvac_action == HVACAction.IDLE

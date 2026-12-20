@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 from typing import TYPE_CHECKING
 
 import probatio as vol
@@ -11,7 +10,7 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import VivosunApiClient
-from .camera_config import camera_ips_from_options
+from .camera_config import camera_ip_error, camera_ips_from_options
 from .const import (
     CONF_CAMERA_IP,
     CONF_CAMERA_IPS,
@@ -29,6 +28,13 @@ from .models import DeviceInfo
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+
+def _camera_schema(address: str, test: bool) -> vol.Schema:
+    return vol.Schema({
+        vol.Optional(CONF_CAMERA_IP, default=address): str,
+        vol.Optional("test_connection", default=test): bool,
+    })
 
 
 class VivosunGrowhubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[misc,call-arg]
@@ -80,7 +86,7 @@ class VivosunGrowhubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # typ
         )
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
-    async def async_step_camera(self, user_input: dict[str, str] | None = None) -> config_entries.ConfigFlowResult:
+    async def async_step_camera(self, user_input: dict[str, object] | None = None) -> config_entries.ConfigFlowResult:
         """Optionally collect LAN IPs for discovered GrowCam devices."""
         pending = self._pending_user_input
         if pending is None or not self._camera_devices:
@@ -88,14 +94,14 @@ class VivosunGrowhubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # typ
 
         camera = self._camera_devices[self._camera_index]
         errors: dict[str, str] = {}
+        camera_ip = ""
+        test = False
         if user_input is not None:
-            camera_ip = user_input.get(CONF_CAMERA_IP, "").strip()
-            if camera_ip:
-                try:
-                    ipaddress.ip_address(camera_ip)
-                except ValueError:
-                    errors[CONF_CAMERA_IP] = "invalid_ip"
-            if not errors:
+            camera_ip = str(user_input.get(CONF_CAMERA_IP, "")).strip()
+            test = user_input.get("test_connection") is True
+            if error := await camera_ip_error(self.hass, camera, camera_ip, test=test):
+                errors[CONF_CAMERA_IP] = error
+            else:
                 if camera_ip:
                     self._camera_ips[camera.device_id] = camera_ip
                 self._camera_index += 1
@@ -103,10 +109,9 @@ class VivosunGrowhubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # typ
                     return await self.async_step_camera()
                 return self._create_camera_entry(pending)
 
-        schema = vol.Schema({vol.Optional(CONF_CAMERA_IP, default=""): str})
         return self.async_show_form(
             step_id="camera",
-            data_schema=schema,
+            data_schema=_camera_schema(camera_ip, test),
             errors=errors,
             description_placeholders={
                 "camera_name": camera.name,
@@ -143,7 +148,7 @@ class VivosunGrowhubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # typ
         return VivosunGrowhubOptionsFlow(config_entry)
 
 
-class VivosunGrowhubOptionsFlow(config_entries.OptionsFlow):  # type: ignore[misc]
+class VivosunGrowhubOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ignore[misc]
     """Handle options for Vivosun GrowHub."""
 
     def __init__(self, config_entry: config_entries.ConfigEntry | None = None) -> None:
@@ -248,15 +253,14 @@ class VivosunGrowhubOptionsFlow(config_entries.OptionsFlow):  # type: ignore[mis
 
         camera = self._camera_devices[self._camera_index]
         errors: dict[str, str] = {}
+        camera_ip = self._camera_ips.get(camera.device_id, "")
+        test = False
         if user_input is not None:
-            camera_ip_value = user_input.get(CONF_CAMERA_IP, "")
-            camera_ip = camera_ip_value.strip() if isinstance(camera_ip_value, str) else ""
-            if camera_ip:
-                try:
-                    ipaddress.ip_address(camera_ip)
-                except ValueError:
-                    errors[CONF_CAMERA_IP] = "invalid_ip"
-            if not errors:
+            camera_ip = str(user_input.get(CONF_CAMERA_IP, "")).strip()
+            test = user_input.get("test_connection") is True
+            if error := await camera_ip_error(self.hass, camera, camera_ip, test=test):
+                errors[CONF_CAMERA_IP] = error
+            else:
                 if camera_ip:
                     self._camera_ips[camera.device_id] = camera_ip
                 else:
@@ -269,17 +273,9 @@ class VivosunGrowhubOptionsFlow(config_entries.OptionsFlow):  # type: ignore[mis
                     options[CONF_CAMERA_IPS] = dict(self._camera_ips)
                 return self._finish_options(options)
 
-        schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_CAMERA_IP,
-                    default=self._camera_ips.get(camera.device_id, ""),
-                ): str
-            }
-        )
         return self.async_show_form(
             step_id="camera",
-            data_schema=schema,
+            data_schema=_camera_schema(camera_ip, test),
             errors=errors,
             description_placeholders={
                 "camera_name": camera.name,
@@ -305,11 +301,7 @@ class VivosunGrowhubOptionsFlow(config_entries.OptionsFlow):  # type: ignore[mis
         return [device for device in devices if isinstance(device, DeviceInfo) and device.device_type == "controller"]
 
     def _finish_options(self, options: dict[str, object]) -> config_entries.ConfigFlowResult:
-        """Save normalized options and reload when they changed."""
-        entry = self._entry()
         options.pop(CONF_CAMERA_IP, None)
-        if options != entry.options:
-            self.hass.async_create_task(self.hass.config_entries.async_reload(entry.entry_id))
         return self.async_create_entry(title="", data=options)
 
     @staticmethod

@@ -12,11 +12,18 @@
         "title": "Configure GrowCam",
         "description": "Enter the optional LAN IP for {camera_name} ({camera_number} of {camera_count}). You can find the IP in the Vivosun app and add or change it later from the integration settings.",
         "data": {
-          "camera_ip": "Camera IP"
+          "camera_ip": "Camera IP",
+          "test_connection": "Test connection"
         }
       }
     },
     "error": {
+      "invalid_ip": "Invalid IP address",
+      "camera_lan_only": "Use a private LAN address to test the camera.",
+      "camera_missing_login": "Vivosun didn't provide a camera login. You can uncheck Test connection to save anyway.",
+      "camera_rejected": "The camera rejected the login. Check that the IP matches this camera in the Vivosun app.",
+      "camera_unreachable": "Home Assistant couldn't open the stream. Check the IP and camera power, or uncheck Test connection to save anyway.",
+      "camera_test_unavailable": "Home Assistant Stream isn't available. Uncheck Test connection to save without testing.",
       "invalid_auth": "Invalid authentication",
       "cannot_connect": "Cannot connect",
       "unknown": "Unexpected error"
@@ -42,12 +49,18 @@
         "title": "Configure GrowCam",
         "description": "Enter the optional LAN IP for {camera_name} ({camera_number} of {camera_count}).",
         "data": {
-          "camera_ip": "Camera IP"
+          "camera_ip": "Camera IP",
+          "test_connection": "Test connection"
         }
       }
     },
     "error": {
       "invalid_ip": "Invalid IP address",
+      "camera_lan_only": "Use a private LAN address to test the camera.",
+      "camera_missing_login": "Vivosun didn't provide a camera login. You can uncheck Test connection to save anyway.",
+      "camera_rejected": "The camera rejected the login. Check that the IP matches this camera in the Vivosun app.",
+      "camera_unreachable": "Home Assistant couldn't open the stream. Check the IP and camera power, or uncheck Test connection to save anyway.",
+      "camera_test_unavailable": "Home Assistant Stream isn't available. Uncheck Test connection to save without testing.",
       "invalid_spectrum_controller": "Select only available controllers",
       "invalid_oscillation_controller": "Select only available controllers for oscillation",
       "invalid_manual_setting": "Remember manual settings must be enabled or disabled"

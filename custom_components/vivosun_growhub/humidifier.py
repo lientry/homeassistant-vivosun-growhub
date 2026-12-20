@@ -9,10 +9,13 @@ from homeassistant.components.humidifier import (
     HumidifierEntity,
 )
 from homeassistant.components.humidifier.const import HumidifierEntityFeature
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import h05
 from .const import DOMAIN, H09_MODE_AUTO, H09_MODE_MANUAL, MODE_AUTO, MODE_MANUAL, TEMP_SCALE_FACTOR
 from .coordinator import VivosunCoordinator
+from .devices import MODEL_H05
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, sensor_slice, shadow_slice
 from .shadow import (
@@ -58,11 +61,10 @@ async def async_setup_entry(
 
     def factory(device: VivosunDeviceInfo) -> list[HumidifierEntity]:
         if device.device_type == "humidifier":
-            entity_type = (
-                VivosunH09HumidifierEntity
-                if device.model_token == "VSHUMH09"
-                else VivosunHumidifierEntity
-            )
+            entity_type = {
+                MODEL_H05: VivosunH05HumidifierEntity,
+                "VSHUMH09": VivosunH09HumidifierEntity,
+            }.get(device.model_token, VivosunHumidifierEntity)
             return [entity_type(coordinator, device.device_id)]
         if device.device_type == "dehumidifier":
             return [VivosunDehumidifierEntity(coordinator, device.device_id)]
@@ -183,6 +185,52 @@ class VivosunHumidifierEntity(CoordinatorEntity[VivosunCoordinator], HumidifierE
 
     def _hmdf_state(self) -> Mapping[str, object]:
         return shadow_slice(self.coordinator, self._device_id, "hmdf")
+
+
+class VivosunH05HumidifierEntity(VivosunHumidifierEntity):
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator, device_id)
+        self._attr_available_modes = list(h05.MODES)
+
+    @property
+    def mode(self) -> str | None:
+        state = self._hmdf_state()
+        if state.get("in_plan") == 1:
+            return None
+        mode = state.get("mode")
+        return next((name for name, code in h05.MODES.items() if code == mode), None)
+
+    @property
+    def is_on(self) -> bool | None:
+        if self.mode == "manual":
+            level = self._hmdf_state().get("manual_level")
+            return level > 0 if type(level) is int and 0 <= level <= 100 else None
+        return True if self.mode is not None else None
+
+    @property
+    def target_humidity(self) -> float | None:
+        if self.mode != "auto" or self._hmdf_state().get("vpd") != 0:
+            return None
+        return super().target_humidity
+
+    async def async_turn_on(self, **kwargs: object) -> None:
+        if self.is_on and h05.writable(self.coordinator, self._device_id):
+            return
+        await self.async_set_mode("manual")
+
+    async def async_turn_off(self, **kwargs: object) -> None:
+        await h05.send(self.coordinator, self._device_id, mode=0, manu={"lv": 0})
+
+    async def async_set_humidity(self, humidity: int) -> None:
+        if self.target_humidity is None or not 0 <= humidity <= 100:
+            raise ServiceValidationError("Set a humidity target only in humidity-controlled Auto mode")
+        await h05.send(self.coordinator, self._device_id, auto={"tHumi": humidity * TEMP_SCALE_FACTOR})
+
+    async def async_set_mode(self, mode: str) -> None:
+        if mode not in h05.MODES:
+            raise ServiceValidationError("Unsupported H05 mode")
+        settings = {"manu": {"lv": self._hmdf_state().get("last_manual_level", 35)}} if mode == "manual" else {}
+        await h05.send(self.coordinator, self._device_id, mode=h05.MODES[mode], **settings)
 
 
 class VivosunH09HumidifierEntity(VivosunHumidifierEntity):

@@ -49,6 +49,7 @@ OPTIONS = {
     2: frozenset({"light", "cFan"}),
     4: frozenset({"cFan"}),
     5: frozenset({"dFan"}),
+    11: frozenset({"cFan"}),
 }
 
 
@@ -299,8 +300,9 @@ async def test_new_e25_selection_withdraws_stale_terminal_and_recovers(
         assert isinstance(next(iter(fan_platform.entities.values())), VivosunCirculationFanEntity)
 
 
+@pytest.mark.parametrize("fan_code", [4, 11])
 async def test_e25_discovery_is_incremental_and_retains_native_registry(
-    hass: HomeAssistant,
+    hass: HomeAssistant, fan_code: int,
 ) -> None:
     coordinator = _coordinator(hass)
     async with _platforms(hass, coordinator) as (entry, fan_platform, light_platform):
@@ -321,9 +323,10 @@ async def test_e25_discovery_is_incremental_and_retains_native_registry(
             disabled_by=er.RegistryEntryDisabler.USER,
         )
 
-        await _report(coordinator, 4, version=2, timestamp=200)
+        await _report(coordinator, fan_code, version=2, timestamp=200)
         await hass.async_block_till_done()
         assert fan_platform.entities[cfan_id] is cfan
+        assert not light_platform.entities
 
         await _report(coordinator, 2, version=3, timestamp=300)
         await hass.async_block_till_done()
@@ -353,7 +356,7 @@ async def test_e25_discovery_is_incremental_and_retains_native_registry(
         coordinator.async_publish_selected_fan_level.assert_not_awaited()
         assert registry.async_get(cfan_id).name == "My Custom Fan"
 
-        await _report(coordinator, 4, version=5, timestamp=500)
+        await _report(coordinator, fan_code, version=5, timestamp=500)
         await hass.async_block_till_done()
         assert cfan_id in fan_platform.entities
         assert fan_platform.entities[cfan_id] is not cfan

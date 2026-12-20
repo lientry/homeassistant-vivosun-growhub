@@ -411,6 +411,7 @@ def test_h09_reported_shadow_target_and_explicit_unavailable() -> None:
     assert parsed["hmdf"] == {
         "mode": 1,
         "level": 0,
+        "manual_level": 0,
         "target_humidity": 5959,
         "water_warning": False,
     }

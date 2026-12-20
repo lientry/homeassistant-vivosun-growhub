@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, cast
-from urllib.parse import quote
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 
-from .camera_config import camera_ips_from_options
+from .camera_config import camera_ips_from_options, camera_source
 from .const import DOMAIN
 from .discovery import watch_devices
 
@@ -94,8 +93,4 @@ class VivosunGrowCamEntity(Camera):  # type: ignore[misc]
 
     async def stream_source(self) -> str | None:
         """Return the RTSP source for Home Assistant stream handling."""
-        username = self._device.camera_username
-        password = self._device.camera_password
-        if not username or not password:
-            return None
-        return f"rtsp://{quote(username, safe='')}:{quote(password, safe='')}@{self._camera_ip}:554/"
+        return camera_source(self._device, self._camera_ip)

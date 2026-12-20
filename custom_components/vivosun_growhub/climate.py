@@ -94,7 +94,13 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
         self._paired = paired
         self._attr_unique_id = f"vivosun_growhub_{device_id}_climate"
         self._attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
-        self._attr_preset_modes = [] if paired else list(_HEAT_PRESETS)
+
+    @property
+    def preset_modes(self) -> list[str]:
+        device = self.coordinator.get_device(self._device_id)
+        if self._paired or device is None or device.heater_uses_state_power:
+            return []
+        return list(_HEAT_PRESETS)
 
     @property
     def hvac_mode(self) -> HVACMode | None:
@@ -147,14 +153,15 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
     @property
     def supported_features(self) -> ClimateEntityFeature:
         if not self._paired:
-            return _EXPLICIT_TURN_FEATURES | ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
+            features = _EXPLICIT_TURN_FEATURES | ClimateEntityFeature.TARGET_TEMPERATURE
+            return features | ClimateEntityFeature.PRESET_MODE if self.preset_modes else features
         if self._limits() is not None and self.coordinator.x42_has(self._device_id, ("heat", "tTemp")):
             return _EXPLICIT_TURN_FEATURES | ClimateEntityFeature.TARGET_TEMPERATURE
         return _EXPLICIT_TURN_FEATURES
 
     @property
     def preset_mode(self) -> str | None:
-        if self._paired:
+        if not self.preset_modes:
             return None
         mode = self._heat_value("mode")
         return ("auto" if mode == MODE_AUTO else "manual") if isinstance(mode, int) else None
@@ -209,8 +216,8 @@ class VivosunHeaterClimateEntity(CoordinatorEntity[VivosunCoordinator], ClimateE
         await self.coordinator.async_publish_shadow_update(payload, device_id=self._device_id)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        if self._paired:
-            raise ServiceValidationError("Paired heater presets are not qualified")
+        if not self.preset_modes:
+            raise ServiceValidationError("This heater does not support manual or auto presets")
         modes = {"auto": MODE_AUTO, "manual": MODE_MANUAL}
         if preset_mode in modes:
             await self.coordinator.async_publish_shadow_update(
