@@ -24,7 +24,7 @@
       "matchManagers": [
         "github-actions"
       ],
-      "matchPackageNames": [
+      "matchDepNames": [
         "python",
         "ubuntu"
       ],
