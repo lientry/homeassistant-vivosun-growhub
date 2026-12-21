@@ -148,58 +148,89 @@ def test_merge_pins_head_and_uses_method_forbidden_outside_main(tool: str, old: 
     assert request["merge_method"] == "merge"
 
 
-@pytest.mark.parametrize("version", ["1.0.0", "0.16.4", "0.15.0", "0.17.0rc1", "0.17.0\nmypy==2.5.0"])
-def test_reject_other_changes(version: str) -> None:
-    run_gate(proposal(new=version)).assert_not_called()
-
-
-def test_reject_combined_workflow_edit() -> None:
-    answers = proposal()
-    answers["git/trees/new"]["tree"].append({"path": "workflows", "mode": "040000", "sha": "other"})
+def assert_rejected(answers: dict, reason: str, capsys: pytest.CaptureFixture[str]) -> None:
     run_gate(answers).assert_not_called()
-
-
-def test_reject_other_dependencies() -> None:
-    run_gate(proposal("homeassistant", "2026.11.0", "2026.12.3")).assert_not_called()
+    assert capsys.readouterr().out.strip() == f"Manual review: {reason}"
 
 
 @pytest.mark.parametrize(
-    ("path", "value"),
+    ("version", "reason"),
     [
-        (("pulls/42", "user", "id"), 1),
-        (("pulls/42", "head", "repo", "id"), 1),
-        (("pulls/42", "base", "ref"), "other"),
-        (("pulls/42", "head", "sha"), "other"),
-        ((f"commits/{HEAD}", "author", "id"), 1),
-        ((f"commits/{HEAD}", "commit", "verification", "verified"), False),
-        ((f"commits/{HEAD}", "parents", 0, "sha"), "stale"),
-        (("git/ref/heads/main", "object", "sha"), "advanced"),
-        (("git/trees/new", "tree", 0, "mode"), "120000"),
-        (("git/blobs/after",), blob("other\nruff==0.17.8\n")),
-        ((RUNS, "workflow_runs", 0, "event"), "push"),
-        ((RUNS, "workflow_runs", 0, "pull_requests"), []),
-        ((RUNS, "workflow_runs", 0, "conclusion"), "failure"),
-        (("actions/runs/1/attempts/1/jobs", "jobs", 0, "run_attempt"), 2),
-        (("actions/runs/1/attempts/1/jobs", "jobs", 1, "head_sha"), "stale"),
-        (("actions/runs/2/attempts/1/jobs", "jobs", 0, "conclusion"), "skipped"),
-        (("actions/runs/3/attempts/1/jobs", "jobs", 0, "conclusion"), "neutral"),
-        (("rules/branches/main", 1, "parameters", "strict_required_status_checks_policy"), False),
-        (("rules/branches/main", 1, "parameters", "required_status_checks", 0, "integration_id"), 1),
-        ((LINEAR, "enforcement"), "disabled"),
-        ((LINEAR, "current_user_can_bypass"), "always"),
-        ((LINEAR, "conditions", "ref_name", "include"), ["refs/heads/renovate/**/*"]),
-        ((LINEAR, "conditions", "ref_name", "exclude"), ["refs/heads/main", "refs/heads/other"]),
-        ((LINEAR, "rules"), []),
+        ("1.0.0", "not a stable same-major pin"),
+        ("0.16.4", "expected one changed line"),
+        ("0.15.0", "not an upgrade"),
+        ("0.17.0rc1", "not a stable same-major pin"),
+        ("0.17.0\nmypy==2.5.0", "changed line count"),
     ],
 )
-def test_manual_review(path: tuple[str | int, ...], value: object, capsys: pytest.CaptureFixture[str]) -> None:
+def test_reject_other_changes(version: str, reason: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert_rejected(proposal(new=version), reason, capsys)
+
+
+def test_reject_combined_workflow_edit(capsys: pytest.CaptureFixture[str]) -> None:
+    answers = proposal()
+    answers["git/trees/new"]["tree"].append({"path": "workflows", "mode": "040000", "sha": "other"})
+    assert_rejected(answers, "unexpected file or mode", capsys)
+
+
+def test_reject_other_dependencies(capsys: pytest.CaptureFixture[str]) -> None:
+    assert_rejected(proposal("homeassistant", "2026.11.0", "2026.12.3"), "unexpected branch", capsys)
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "reason"),
+    [
+        (("pulls/42", "user", "id"), 1, "unexpected author"),
+        (("pulls/42", "head", "repo", "id"), 1, "repository, branch or revision changed"),
+        (("pulls/42", "base", "ref"), "other", "repository, branch or revision changed"),
+        (("pulls/42", "head", "sha"), "other", "repository, branch or revision changed"),
+        ((f"commits/{HEAD}", "author", "id"), 1, "not a verified bot commit"),
+        ((f"commits/{HEAD}", "commit", "verification", "verified"), False, "not a verified bot commit"),
+        ((f"commits/{HEAD}", "parents", 0, "sha"), "stale", "not based on current main"),
+        (("git/ref/heads/main", "object", "sha"), "advanced", "main advanced"),
+        (("git/trees/new", "tree", 0, "mode"), "120000", "unexpected file or mode"),
+        (("git/blobs/after",), blob("other\nruff==0.17.8\n"), "expected one changed line"),
+        ((RUNS, "workflow_runs", 0, "event"), "push", "PR validation unsuccessful"),
+        ((RUNS, "workflow_runs", 0, "pull_requests"), [], "stale PR validation"),
+        ((RUNS, "workflow_runs", 0, "conclusion"), "failure", "PR validation unsuccessful"),
+        (("actions/runs/1/attempts/1/jobs", "jobs", 0, "run_attempt"), 2, "required job stale or unsuccessful"),
+        (("actions/runs/1/attempts/1/jobs", "jobs", 1, "head_sha"), "stale", "required job stale or unsuccessful"),
+        (("actions/runs/2/attempts/1/jobs", "jobs", 0, "conclusion"), "skipped", "required job stale or unsuccessful"),
+        (("actions/runs/3/attempts/1/jobs", "jobs", 0, "conclusion"), "neutral", "required job stale or unsuccessful"),
+        (
+            ("rules/branches/main", 1, "parameters", "strict_required_status_checks_policy"),
+            False,
+            "missing strict Actions checks",
+        ),
+        (
+            ("rules/branches/main", 1, "parameters", "required_status_checks", 0, "integration_id"),
+            1,
+            "missing strict Actions checks",
+        ),
+        ((LINEAR, "enforcement"), "disabled", "merge commits must be restricted to main"),
+        ((LINEAR, "current_user_can_bypass"), "always", "merge commits must be restricted to main"),
+        (
+            (LINEAR, "conditions", "ref_name", "include"),
+            ["refs/heads/renovate/**/*"],
+            "merge commits must be restricted to main",
+        ),
+        (
+            (LINEAR, "conditions", "ref_name", "exclude"),
+            ["refs/heads/main", "refs/heads/other"],
+            "merge commits must be restricted to main",
+        ),
+        ((LINEAR, "rules"), [], "merge commits must be restricted to main"),
+    ],
+)
+def test_manual_review(
+    path: tuple[str | int, ...], value: object, reason: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     answers = proposal()
     target = answers
     for key in path[:-1]:
         target = target[key]
     target[path[-1]] = value
-    run_gate(answers).assert_not_called()
-    assert "Manual review:" in capsys.readouterr().out
+    assert_rejected(answers, reason, capsys)
 
 
 @pytest.mark.parametrize("status", ["queued", "in_progress", "missing"])
