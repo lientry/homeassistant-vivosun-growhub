@@ -278,6 +278,10 @@ _VSEED_SENSORS: tuple[VivosunSensorDescription, ...] = (
         quantity="temperature", device_class=SensorDeviceClass.TEMPERATURE,
     ),
     VivosunSensorDescription(
+        key="seed_heater_temperature", name="Heater Temperature", channel_key="hTemp",
+        quantity="temperature", device_class=SensorDeviceClass.TEMPERATURE,
+    ),
+    VivosunSensorDescription(
         key="seed_dome_temperature", name="Dome Temperature", channel_key="pTemp",
         quantity="temperature", device_class=SensorDeviceClass.TEMPERATURE,
     ),
@@ -317,6 +321,7 @@ async def async_setup_entry(
                 for description in _VSEED_SENSORS
             )
             entities.append(VivosunSeedLiveLightSensor(coordinator, device.device_id))
+            entities.append(VivosunSeedLiveFanSensor(coordinator, device.device_id))
         allowed_keys = sensor_keys(device.device_type, device.model_token)
         for description in (*_ALL_SENSOR_DESCRIPTIONS, *_THB1_SENSORS):
             if description.channel_key in allowed_keys:
@@ -593,19 +598,19 @@ class VivosunGardenSensor(CoordinatorEntity[VivosunCoordinator], SensorEntity): 
         return attrs
 
 
-class VivosunSeedLiveLightSensor(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]
-    """Actual S40 light level from the reported actuator state."""
+class _VivosunSeedLiveLevelSensor(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]
+    """Actual S40 actuator level (0-100 %) from the reported seed state."""
 
+    _seed_key: str
+    _unique_suffix: str
     _attr_has_entity_name = True
-    _attr_name = "Current Light Intensity"
-    _attr_icon = "mdi:brightness-6"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
         super().__init__(coordinator)
         self._device_id = device_id
-        self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_current_light_intensity"
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_{self._unique_suffix}"
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -617,8 +622,26 @@ class VivosunSeedLiveLightSensor(CoordinatorEntity[VivosunCoordinator], SensorEn
 
     @property
     def native_value(self) -> int | None:
-        level = reported_seed(self.coordinator, self._device_id).get("lgtLv")
+        level = reported_seed(self.coordinator, self._device_id).get(self._seed_key)
         return level if type(level) is int and 0 <= level <= 100 else None
+
+
+class VivosunSeedLiveLightSensor(_VivosunSeedLiveLevelSensor):
+    """Actual S40 light level from the reported actuator state."""
+
+    _seed_key = "lgtLv"
+    _unique_suffix = "seed_current_light_intensity"
+    _attr_name = "Current Light Intensity"
+    _attr_icon = "mdi:brightness-6"
+
+
+class VivosunSeedLiveFanSensor(_VivosunSeedLiveLevelSensor):
+    """Actual S40 fan level from the reported actuator state; the device runs it on its own."""
+
+    _seed_key = "dfanLv"
+    _unique_suffix = "seed_current_fan_level"
+    _attr_name = "Current Fan Level"
+    _attr_icon = "mdi:fan"
 
 
 class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]

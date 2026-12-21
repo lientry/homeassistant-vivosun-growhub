@@ -62,7 +62,7 @@ async def test_late_physical_poll_does_not_overwrite_newer_values(
     await first
     assert coordinator._sensor_states[device.device_id] == (
         {"probe_temperature": 1948} if device.device_type != "vseed" else {
-            "rTemp": 1948, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None,
+            "rTemp": 1948, "hTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None,
         }
     )
     await coordinator.async_shutdown()

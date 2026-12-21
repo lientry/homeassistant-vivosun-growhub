@@ -8,6 +8,7 @@ import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.vivosun_growhub.api import VivosunApiClient
+from custom_components.vivosun_growhub.binary_sensor import VivosunSeedHeaterBinarySensorEntity
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.devices import infer_device_type
 from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo, MqttRoute
@@ -16,6 +17,7 @@ from custom_components.vivosun_growhub.select import VivosunSeedStageSelect
 from custom_components.vivosun_growhub.sensor import (
     _VSEED_SENSORS,
     VivosunChannelSensorEntity,
+    VivosunSeedLiveFanSensor,
     VivosunSeedLiveLightSensor,
 )
 from custom_components.vivosun_growhub.shadow import parse_reported_fragment, parse_shadow_document
@@ -47,7 +49,7 @@ async def test_vseed_point_log_omits_scene_id_without_changing_other_models() ->
     tokens = AuthTokens("a", "b", "c", "d")
     device = DeviceInfo("device-1", 'VSSBS40', MqttRoute("id-VSSBS40-1", "thing/1"), "Seed", True, 0, "vseed")
     assert await api.get_point_log(tokens, device, start_time=1, end_time=2) == {
-        "rTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None,
+        "rTemp": None, "hTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None,
     }
     first_payload = api._request_json.await_args.kwargs["json_body"]
     assert first_payload == {
@@ -78,16 +80,16 @@ def test_shadow_parser_excludes_only_seed_from_desired_fallback() -> None:
 def test_vseed_scene_less_point_log_filters_and_uses_newest_sample() -> None:
     rows = [
         {"time": 1000, "rTemp": 2500, "pTemp": 2300, "pHumi": 6600, "pVpd": 120, "rssi": -55},
-        {"time": 1010, "rTemp": 2550, "pTemp": 2400, "pHumi": -6666, "pVpd": 135, "rssi": -60},
+        {"time": 1010, "rTemp": 2550, "hTemp": 4162, "pTemp": 2400, "pHumi": -6666, "pVpd": 135, "rssi": -60},
         {"time": 9999, "rTemp": 9900},
     ]
     assert parse_point_log(rows, now=1020) == {
-        "rTemp": 2550, "pTemp": 2400, "pHumi": None, "pVpd": 135, "rssi": -60,
+        "rTemp": 2550, "hTemp": 4162, "pTemp": 2400, "pHumi": None, "pVpd": 135, "rssi": -60,
     }
 
 
 def test_vseed_point_log_never_invents_missing_values() -> None:
-    missing = {"rTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None}
+    missing = {"rTemp": None, "hTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None}
     assert parse_point_log([{"time": 100, "rTemp": -6666, "pHumi": 10100}], now=100) == missing
     assert parse_point_log([{"rTemp": 2100}], now=100) == missing
     assert parse_point_log([], now=100) == missing
@@ -95,7 +97,9 @@ def test_vseed_point_log_never_invents_missing_values() -> None:
 
 def test_vseed_telemetry_entities_use_specific_root_and_dome_channels() -> None:
     coordinator = _coordinator({"lgtLv": 0, "curParams": {"lgtLv": 63}, "stage1": {"lgtLv": 100}})
-    coordinator.data["sensors"] = {"device-1": {"rTemp": 2550, "pTemp": 2400, "pHumi": 6600, "pVpd": 135}}
+    coordinator.data["sensors"] = {
+        "device-1": {"rTemp": 2550, "hTemp": 4162, "pTemp": 2400, "pHumi": 6600, "pVpd": 135},
+    }
     entry = MagicMock()
     entry.options = {}
     values = {
@@ -103,12 +107,39 @@ def test_vseed_telemetry_entities_use_specific_root_and_dome_channels() -> None:
         for desc in _VSEED_SENSORS
     }
     assert values["seed_root_temperature"] == 25.5
+    assert values["seed_heater_temperature"] == 41.62
     assert values["seed_dome_temperature"] == 24.0
     assert values["seed_dome_humidity"] == 66.0
     assert values["seed_vpd"] == 1.35
     # Capture event 31: physical light off while configured light intensity is 63.
     assert VivosunSeedLiveLightSensor(coordinator, "device-1").native_value == 0
 
+
+
+def test_seed_fan_and_heater_levels_read_reported_actuator_state() -> None:
+    coordinator = _coordinator({"lgtLv": 40, "dfanLv": 33, "heaterLv": 0, "curParams": {"lgtLv": 40}})
+    fan = VivosunSeedLiveFanSensor(coordinator, "device-1")
+    heater = VivosunSeedHeaterBinarySensorEntity(coordinator, "device-1")
+    light = VivosunSeedLiveLightSensor(coordinator, "device-1")
+    assert (fan.name, fan.native_value, fan.native_unit_of_measurement) == ("Current Fan Level", 33, "%")
+    assert (heater.name, heater.is_on, heater.device_class) == ("Heater", False, "running")
+    assert fan.unique_id == "vivosun_growhub_device-1_seed_current_fan_level"
+    assert heater.unique_id == "vivosun_growhub_device-1_seed_heater"
+    # Only 0 and 100 have been observed; any other positive level still means heating.
+    for level, on in ((100, True), (1, True), (0, False)):
+        assert VivosunSeedHeaterBinarySensorEntity(_coordinator({"heaterLv": level}), "device-1").is_on is on
+    assert light.name == "Current Light Intensity"
+    assert light.unique_id == "vivosun_growhub_device-1_seed_current_light_intensity"
+
+
+@pytest.mark.parametrize("value", [None, -1, 101, True, "33", 33.0])
+def test_seed_fan_and_heater_levels_reject_invalid_values(value: object) -> None:
+    coordinator = _coordinator({"dfanLv": value, "heaterLv": value})
+    assert VivosunSeedLiveFanSensor(coordinator, "device-1").native_value is None
+    assert VivosunSeedHeaterBinarySensorEntity(coordinator, "device-1").is_on is None
+    missing = _coordinator({"lgtLv": 40})
+    assert VivosunSeedLiveFanSensor(missing, "device-1").native_value is None
+    assert VivosunSeedHeaterBinarySensorEntity(missing, "device-1").is_on is None
 
 def _real_coordinator(hass: HomeAssistant) -> VivosunCoordinator:
     coordinator = VivosunCoordinator(hass, object(), email="synthetic@example.test", password="unused")  # type: ignore[arg-type]
@@ -184,6 +215,49 @@ async def test_real_mqtt_ingress_ignores_desired_ack_and_preserves_partial_repor
     assert (stage.current_option, irrigation.is_on) == ("Seedling", False)
 
 
+
+@pytest.mark.asyncio
+async def test_real_mqtt_ingress_replays_captured_fan_and_heater_runs(hass: HomeAssistant) -> None:
+    coordinator = _real_coordinator(hass)
+    fan = VivosunSeedLiveFanSensor(coordinator, "device-1")
+    heater = VivosunSeedHeaterBinarySensorEntity(coordinator, "device-1")
+    light = VivosunSeedLiveLightSensor(coordinator, "device-1")
+    cur_params = {"tTemp": 2500, "tHumi": 8000, "lgtLv": 40}
+    await _receive_seed(coordinator, "get/accepted", {"state": {"reported": {"seed": {
+        "state": 2, "lgtLv": 40, "dfanLv": 0, "heaterLv": 0, "wtpumpLv": 0, "curParams": cur_params,
+    }}}})
+    assert (fan.native_value, heater.is_on, light.native_value) == (0, False, 40)
+
+    # Synthetic desired-only acknowledgement: a request must not move the reported level.
+    await _receive_seed(coordinator, "update/accepted", {"state": {"desired": {"seed": {"dfanLv": 50}}}})
+    assert fan.native_value == 0
+
+    for level in (33, 30, 0):
+        await _receive_seed(coordinator, "update/accepted", {"state": {
+            "reported": {"seed": {"dfanLv": level}}, "desired": {"seed": {"dfanLv": level}},
+        }})
+        assert (fan.native_value, heater.is_on, light.native_value) == (level, False, 40)
+    assert reported_seed(coordinator, "device-1")["curParams"] == cur_params
+
+    await _receive_seed(coordinator, "update/accepted", {"state": {
+        "reported": {"seed": {"stage2": {"tHumi": 7500}, "curParams": {"tHumi": 7500}, "dfanLv": 38}},
+        "desired": {"seed": {"curParams": {"tHumi": 7500}, "dfanLv": 38}},
+    }})
+    assert fan.native_value == 38
+    for level in (32, 30, 0):
+        await _receive_seed(coordinator, "update/documents", {"current": {"state": {"reported": {
+            "seed": {"dfanLv": level},
+        }}}})
+        assert (fan.native_value, heater.is_on) == (level, False)
+
+    for target, level in ((2600, 100), (2500, 100), (2400, 0)):
+        reported: dict[str, object] = {"stage2": {"tTemp": target}, "curParams": {"tTemp": target}}
+        if target != 2500:
+            reported["heaterLv"] = level
+        await _receive_seed(coordinator, "update/accepted", {"state": {"reported": {"seed": reported}}})
+        assert (fan.native_value, heater.is_on, light.native_value) == (0, level == 100, 40)
+        assert reported_seed(coordinator, "device-1")["curParams"] == {**cur_params, "tHumi": 7500, "tTemp": target}
+
 @pytest.mark.asyncio
 async def test_real_mqtt_ingress_desired_only_initial_seed_is_unknown(hass: HomeAssistant) -> None:
     coordinator = _real_coordinator(hass)
@@ -216,8 +290,10 @@ async def test_real_api_coordinator_poll_invalidates_only_vseed_readings(hass: H
     api = VivosunApiClient(None)  # type: ignore[arg-type]
     timestamp = int(datetime.now(tz=UTC).timestamp())
     api._request_json = AsyncMock(side_effect=[  # type: ignore[method-assign]
-        {"iotDataLogList": [{"time": timestamp, "rTemp": 2500, "pTemp": 2300, "pHumi": 7000, "pVpd": 120}]},
-        {"iotDataLogList": [{"time": timestamp, "rTemp": -6666, "pTemp": 2400, "pVpd": -6666}]},
+        {"iotDataLogList": [
+            {"time": timestamp, "rTemp": 2500, "hTemp": 3482, "pTemp": 2300, "pHumi": 7000, "pVpd": 120},
+        ]},
+        {"iotDataLogList": [{"time": timestamp, "rTemp": -6666, "hTemp": -6666, "pTemp": 2400, "pVpd": -6666}]},
         {"iotDataLogList": []},
     ])
     coordinator._api = api
@@ -233,12 +309,12 @@ async def test_real_api_coordinator_poll_invalidates_only_vseed_readings(hass: H
     coordinator._sensor_states["other-device"] = {"inTemp": 2100}
     await coordinator._refresh_point_log()
     assert values() == {
-        "seed_root_temperature": 25.0, "seed_dome_temperature": 23.0,
+        "seed_root_temperature": 25.0, "seed_heater_temperature": 34.82, "seed_dome_temperature": 23.0,
         "seed_dome_humidity": 70.0, "seed_vpd": 1.2,
     }
     await coordinator._refresh_point_log()
     assert values() == {
-        "seed_root_temperature": None, "seed_dome_temperature": 24.0,
+        "seed_root_temperature": None, "seed_heater_temperature": None, "seed_dome_temperature": 24.0,
         "seed_dome_humidity": None, "seed_vpd": None,
     }
     await coordinator._refresh_point_log()

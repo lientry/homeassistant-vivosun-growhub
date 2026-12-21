@@ -6,7 +6,7 @@ import math
 from collections.abc import Mapping
 
 STAGES = ("Standby", "Germination", "Rooting", "Seedling")
-POINT_LOG_KEYS = ("rTemp", "pTemp", "pHumi", "pVpd", "rssi")
+POINT_LOG_KEYS = ("rTemp", "hTemp", "pTemp", "pHumi", "pVpd", "rssi")
 SETTING_LIMITS: dict[str, tuple[int, int, int]] = {
     "tTemp": (2000, 3200, 10),
     "tHumi": (100, 9900, 100),
@@ -18,6 +18,7 @@ SETTING_LIMITS: dict[str, tuple[int, int, int]] = {
 }
 _POINT_LOG_RANGES: dict[str, tuple[int, int]] = {
     "rTemp": (-5000, 10000),
+    "hTemp": (-5000, 10000),
     "pTemp": (-5000, 10000),
     "pHumi": (0, 10000),
     "pVpd": (0, 2000),
