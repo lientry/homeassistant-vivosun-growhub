@@ -15,7 +15,11 @@ SETTING_LIMITS: dict[str, tuple[int, int, int]] = {
     "lgtEn": (0, 1, 1),
     "pumpEn": (0, 1, 1),
     "pumpMode": (1, 2, 1),
+    "pumpOnTime": (0, 86399, 1),
+    "pumpDailyRuns": (1, 4, 1),
 }
+
+PUMP_MODES: dict[int, str] = {1: "Light-Dependent", 2: "Custom Schedule"}
 _POINT_LOG_RANGES: dict[str, tuple[int, int]] = {
     "rTemp": (-5000, 10000),
     "hTemp": (-5000, 10000),
@@ -62,6 +66,36 @@ def parse_point_log(rows: list[object], *, now: int) -> dict[str, int | None]:
 def stage_name(state: int) -> str | None:
     """Map confirmed application stage codes without inferring active hardware."""
     return STAGES[state] if type(state) is int and 0 <= state < len(STAGES) else None
+
+
+def pump_mode_name(raw: object) -> str | None:
+    """Map the firmware pumpMode code to the app's irrigation mode label."""
+    return PUMP_MODES.get(raw) if type(raw) is int else None
+
+
+def pump_running(seed: Mapping[str, object]) -> bool | None:
+    """Live water pump state from reported wtpumpLv, whatever the reason the pump runs.
+
+    Captured: 0 idle and 100 running, both for irrigation (Quick Irrigation, scheduled runs) and for
+    circulation while the heater runs (15 s on every minute), so a running pump does not mean irrigating.
+    """
+    level = seed.get("wtpumpLv")
+    return level > 0 if type(level) is int and level >= 0 else None
+
+
+def heating_circulation(seed: Mapping[str, object]) -> bool | None:
+    """Whether the pump runs only to circulate water for the heater (captured: pulses only while heaterLv > 0)."""
+    running = pump_running(seed)
+    heater = seed.get("heaterLv")
+    if running is None or type(heater) is not int or heater < 0:
+        return None
+    return running and heater > 0
+
+
+def low_water(seed: Mapping[str, object]) -> bool | None:
+    """Reported lackWater (captured: set when a pump run finds the tank empty, reset when the next run starts)."""
+    raw = seed.get("lackWater")
+    return raw > 0 if type(raw) is int and raw >= 0 else None
 
 
 def reported_seed(coordinator: object, device_id: str) -> Mapping[str, object]:

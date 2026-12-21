@@ -29,11 +29,12 @@ if TYPE_CHECKING:
     from .models import RuntimeData
     from .x42 import Path, Setting
 
-_SETTINGS = {
+_SETTINGS: dict[str, tuple[str, int, str | None]] = {
     "tTemp": ("Root Temperature", 100, UnitOfTemperature.CELSIUS),
     "tHumi": ("Dome Humidity", 100, PERCENTAGE),
     "lgtLv": ("Light Intensity", 1, PERCENTAGE),
     "lgtOnDur": ("Light Duration", 1, "s"),
+    "pumpDailyRuns": ("Irrigation Runs Per Day", 1, None),
 }
 
 

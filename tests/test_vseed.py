@@ -2,26 +2,34 @@
 
 import json
 from datetime import UTC, datetime
+from datetime import time as dt_time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.vivosun_growhub.api import VivosunApiClient
-from custom_components.vivosun_growhub.binary_sensor import VivosunSeedHeaterBinarySensorEntity
+from custom_components.vivosun_growhub.binary_sensor import (
+    VivosunSeedHeaterBinarySensorEntity,
+    VivosunSeedLowWaterBinarySensor,
+    VivosunSeedPumpBinarySensor,
+)
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.devices import infer_device_type
 from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo, MqttRoute
 from custom_components.vivosun_growhub.number import VivosunSeedSettingNumber
-from custom_components.vivosun_growhub.select import VivosunSeedStageSelect
+from custom_components.vivosun_growhub.select import VivosunSeedIrrigationModeSelect, VivosunSeedStageSelect
 from custom_components.vivosun_growhub.sensor import (
     _VSEED_SENSORS,
     VivosunChannelSensorEntity,
+    VivosunSeedIrrigationModeSensor,
     VivosunSeedLiveFanSensor,
     VivosunSeedLiveLightSensor,
 )
 from custom_components.vivosun_growhub.shadow import parse_reported_fragment, parse_shadow_document
 from custom_components.vivosun_growhub.switch import VivosunSeedIrrigationSwitch, VivosunSeedStageSwitch
+from custom_components.vivosun_growhub.time import VivosunSeedIrrigationStart
 from custom_components.vivosun_growhub.vseed import command, parse_point_log, reported_seed, stage_name
 
 
@@ -330,6 +338,8 @@ async def test_real_api_coordinator_poll_invalidates_only_vseed_readings(hass: H
     (("stage2", "pumpMode"), 2, {"stage2": {"pumpMode": 2}}),
     (("stage1", "lgtOnDur"), 43260, {"stage1": {"lgtOnDur": 43260}}),
     (("stage1", "lgtOnDur"), 85380, {"stage1": {"lgtOnDur": 85380}}),
+    (("stage2", "pumpDailyRuns"), 3, {"stage2": {"pumpDailyRuns": 3}}),
+    (("stage3", "pumpOnTime"), 19800, {"stage3": {"pumpOnTime": 19800}}),
 ])
 def test_command_matches_single_field_seed_shadow(
     path: tuple[str, ...], value: int, expected: dict[str, object]
@@ -342,6 +352,8 @@ def test_command_matches_single_field_seed_shadow(
     (("stage1", "lgtLv"), 24), (("stage1", "lgtLv"), 101),
     (("stage5", "pumpMode"), 1), (("stage2", "pumpMode"), 3),
     (("stage1", "lgtOnDur"), 86401), (("stage1", "lgtOnTime"), 21600),
+    (("stage1", "pumpDailyRuns"), 0), (("stage1", "pumpDailyRuns"), 5), (("stage1", "pumpOnTime"), 86400),
+    (("stage1", "pumpOnDur"), 600),
 ])
 def test_unsupported_seed_commands_are_rejected(path: tuple[str, ...], value: int) -> None:
     with pytest.raises(ValueError):
@@ -429,3 +441,105 @@ async def test_stage_light_enable_is_stored_setting_not_live_light_state() -> No
         {"state": {"desired": {"seed": {"stage1": {"lgtEn": 1}}}}}, device_id="device-1", qos=1
     )
     assert entity.is_on is False
+
+
+_CAPTURED_SEED = {
+    "state": 2, "wtpumpLv": 0,
+    "curParams": {"pumpEn": 1, "pumpMode": 2, "pumpOnTime": 19800, "pumpOnDur": 600, "pumpDailyRuns": 3},
+    "stage1": {"pumpMode": 2, "pumpOnTime": 28800, "pumpOnDur": 600, "pumpDailyRuns": 4},
+    "stage2": {"pumpMode": 2, "pumpOnTime": 19800, "pumpOnDur": 600, "pumpDailyRuns": 3},
+    "stage3": {"pumpMode": 1, "pumpOnTime": 23400, "pumpOnDur": 600, "pumpDailyRuns": 1},
+}
+
+
+@pytest.mark.asyncio
+async def test_irrigation_mode_select_reads_stage_and_writes_captured_command() -> None:
+    coordinator = _coordinator(_CAPTURED_SEED)
+    rooting = VivosunSeedIrrigationModeSelect(coordinator, "device-1", 2)
+    seedling = VivosunSeedIrrigationModeSelect(coordinator, "device-1", 3)
+    assert rooting.name == "Rooting Irrigation Mode"
+    assert rooting.options == ["Light-Dependent", "Custom Schedule"]
+    assert rooting.current_option == "Custom Schedule"
+    assert seedling.current_option == "Light-Dependent"
+    await rooting.async_select_option("Light-Dependent")
+    coordinator.async_publish_shadow_update.assert_awaited_once_with(
+        {"state": {"desired": {"seed": {"stage2": {"pumpMode": 1}}}}}, device_id="device-1", qos=1
+    )
+    assert rooting.current_option == "Custom Schedule"
+    with pytest.raises(ServiceValidationError):
+        await rooting.async_select_option("Auto")
+
+
+def test_irrigation_mode_sensor_reflects_active_stage_parameters() -> None:
+    entity = VivosunSeedIrrigationModeSensor(_coordinator(_CAPTURED_SEED), "device-1")
+    assert entity.native_value == "Custom Schedule"
+    assert entity.extra_state_attributes == {
+        "stage": "Rooting", "irrigation_enabled": True, "start_time": "05:30",
+        "duration_seconds": 600, "runs_per_day": 3,
+    }
+    assert VivosunSeedIrrigationModeSensor(_coordinator({}), "device-1").native_value is None
+
+
+@pytest.mark.parametrize(("level", "expected"), [(0, False), (100, True), (None, None), (-1, None), (True, None)])
+# Captured during Quick Irrigation: reported seed {"quickAct": {"waterTime": 600}, "wtpumpLv": 100}.
+def test_water_pump_binary_sensor_uses_reported_level(level: object, expected: bool | None) -> None:
+    seed = {} if level is None else {"wtpumpLv": level}
+    assert VivosunSeedPumpBinarySensor(_coordinator(seed), "device-1").is_on is expected
+
+
+@pytest.mark.parametrize(
+    ("seed", "running", "circulation"),
+    [
+        # Captured overnight: heaterLv 100 with wtpumpLv pulsing 100 for 15 s every minute, no schedule change.
+        ({"wtpumpLv": 100, "heaterLv": 100}, True, True),
+        ({"wtpumpLv": 0, "heaterLv": 100}, False, False),
+        # Captured scheduled run at pumpOnTime 05:30 for pumpOnDur 600 with the heater off.
+        ({"wtpumpLv": 100, "heaterLv": 0}, True, False),
+        ({"wtpumpLv": 100}, True, None),
+        ({"heaterLv": 100}, None, None),
+    ],
+)
+def test_water_pump_reports_heater_circulation_separately(
+    seed: dict[str, int], running: bool | None, circulation: bool | None
+) -> None:
+    entity = VivosunSeedPumpBinarySensor(_coordinator(seed), "device-1")
+    assert entity.is_on is running
+    assert entity.extra_state_attributes == {"pump_level": seed.get("wtpumpLv"), "heating_circulation": circulation}
+
+
+@pytest.mark.asyncio
+async def test_irrigation_schedule_entities_write_only_their_stage() -> None:
+    coordinator = _coordinator(_CAPTURED_SEED)
+    start = VivosunSeedIrrigationStart(coordinator, "device-1", 1)
+    assert start.name == "Germination Irrigation Start"
+    assert start.native_value == dt_time(8, 0)
+    await start.async_set_value(dt_time(6, 15))
+    runs = VivosunSeedSettingNumber(coordinator, "device-1", 2, "pumpDailyRuns")
+    assert (runs.name, runs.native_value) == ("Rooting Irrigation Runs Per Day", 3)
+    assert (runs.native_min_value, runs.native_max_value, runs.native_step) == (1, 4, 1)
+    await runs.async_set_native_value(4)
+    with pytest.raises(ValueError):
+        VivosunSeedSettingNumber(coordinator, "device-1", 3, "pumpOnDur")
+    calls = coordinator.async_publish_shadow_update.await_args_list
+    assert [call.args[0]["state"]["desired"]["seed"] for call in calls] == [
+        {"stage1": {"pumpOnTime": 22500}}, {"stage2": {"pumpDailyRuns": 4}},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("seed", "expected"),
+    [
+        # Captured: lackWater 0 -> 1 about 19 s into a Quick Irrigation from a nearly empty tank,
+        # still 1 after stop and refill, reset to 0 as the next run started.
+        ({"lackWater": 0, "wtpumpLv": 0}, False),
+        ({"lackWater": 1, "wtpumpLv": 100}, True),
+        ({"lackWater": 1, "wtpumpLv": 0}, True),
+        ({}, None),
+        ({"lackWater": -1}, None),
+        ({"lackWater": True}, None),
+    ],
+)
+def test_low_water_binary_sensor_reads_reported_lack_water(seed: dict[str, object], expected: bool | None) -> None:
+    entity = VivosunSeedLowWaterBinarySensor(_coordinator(seed), "device-1")
+    assert entity.is_on is expected
+    assert entity.extra_state_attributes == {"water_warning_code": seed.get("lackWater")}
