@@ -116,11 +116,14 @@ jobs:
           require(result["total_count"] == len(runs), "incomplete workflow history")
           for workflow, expected in jobs.items():
               matches = [r for r in runs if r["path"] == f".github/workflows/{workflow}"]
-              require(len(matches) == 1, "missing or ambiguous PR run")
+              if not matches or (len(matches) == 1 and matches[0]["status"] != "completed"):
+                  print(f"Waiting for checks: {workflow}")
+                  raise SystemExit(0)
+              require(len(matches) == 1, "ambiguous PR run")
               run = matches[0]
               require(run["head_repository"]["id"] == 1174428145 and run["head_branch"] == branch
                       and run["head_sha"] == head and run["event"] == "pull_request"
-                      and run["conclusion"] == "success", "PR validation incomplete")
+                      and run["conclusion"] == "success", "PR validation unsuccessful")
               links = run["pull_requests"]
               require(len(links) == 1 and links[0]["number"] == number and links[0]["base"]["sha"] == base
                       and links[0]["head"]["sha"] == head, "stale PR validation")
@@ -138,9 +141,15 @@ jobs:
           require(any(r["type"] == "required_status_checks" and r["parameters"]["strict_required_status_checks_policy"]
                       and checks <= {c["context"] for c in r["parameters"]["required_status_checks"]
                                      if c["integration_id"] == 15368} for r in rules), "missing strict Actions checks")
-          check_pr()
+          linear = api("rulesets/30085712")
+          require(linear["target"] == "branch" and linear["enforcement"] == "active"
+                  and linear["current_user_can_bypass"] == "never"
+                  and linear["conditions"] == {"ref_name": {"include": ["~ALL"], "exclude": ["refs/heads/main"]}}
+                  and any(rule["type"] == "required_linear_history" for rule in linear["rules"]),
+                  "merge commits must be restricted to main")
           require(api("git/ref/heads/main")["object"]["sha"] == base, "main advanced")
-          result = api(f"pulls/{number}/merge", {"sha": head, "merge_method": "squash",
+          check_pr()
+          result = api(f"pulls/{number}/merge", {"sha": head, "merge_method": "merge",
                        "commit_title": f"ci: update {tool} to {updated.strip().split('==')[1]} (#{number})",
                        "commit_message": ""})
           if not result["merged"]:
