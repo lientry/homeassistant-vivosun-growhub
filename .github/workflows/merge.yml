@@ -1,0 +1,156 @@
+name: Merge development tool updates
+
+on:
+  workflow_run:
+    workflows: [CI, HACS Validation, Hassfest]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: write
+  pull-requests: read
+
+concurrency: merge-tools-${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  merge:
+    if: >-
+      github.repository_id == '1174428145' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == 1174428145 &&
+      github.event.workflow_run.actor.id == 255036717 &&
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'renovate/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify and merge one tested pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import base64
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          jobs = {
+              "ci.yml": {"quality (requirements-dev.txt)", "quality (.github/requirements-minimum.txt)"},
+              "hacs.yml": {"validate"},
+              "hassfest.yml": {"hassfest"},
+          }
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["workflow_run"]
+          branch = event["head_branch"]
+          head = event["head_sha"]
+          base = os.environ["GITHUB_SHA"]
+
+          def require(condition, reason):
+              if not condition:
+                  print(f"Manual review: {reason}")
+                  raise SystemExit(0)
+
+          def api(path, body=None):
+              args = ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"]
+              if body is None:
+                  return json.loads(subprocess.check_output(args))
+              args.extend(["--method", "PUT", "--input", "-"])
+              return json.loads(subprocess.check_output(args, input=json.dumps(body), text=True))
+
+          def tree_entries(commit):
+              tree = api(f"git/trees/{commit}")
+              require(not tree["truncated"], "incomplete tree")
+              return {item["path"]: item for item in tree["tree"]}
+
+          def changed(left, right, path, mode):
+              before, after = tree_entries(left), tree_entries(right)
+              first, last = before.pop(path), after.pop(path)
+              require(before == after and first["mode"] == last["mode"] == mode, "unexpected file or mode")
+              return first["sha"], last["sha"]
+
+          def blob(sha):
+              data = api(f"git/blobs/{sha}")
+              require(data["encoding"] == "base64" and data["size"] < 16384, "unexpected blob")
+              return base64.b64decode(data["content"]).decode("ascii").splitlines(keepends=True)
+
+          match = re.fullmatch(r"renovate/(ruff|mypy|pytest-cov)-([0-9]+)\.x", branch)
+          require(match, "unexpected branch")
+          tool, major = match.groups()
+          require(len(event["pull_requests"]) == 1, "ambiguous pull request")
+          number = event["pull_requests"][0]["number"]
+
+          def check_pr():
+              pr = api(f"pulls/{number}")
+              require(pr["state"] == "open" and not pr["draft"] and pr["commits"] == 1, "not a single open change")
+              require(pr["user"]["id"] == 255036717 and pr["user"]["type"] == "Bot", "unexpected author")
+              for side, ref, sha in [("base", "main", base), ("head", branch, head)]:
+                  source = pr[side]
+                  require(source["repo"]["id"] == 1174428145 and source["ref"] == ref and source["sha"] == sha,
+                          "repository, branch or revision changed")
+
+          check_pr()
+          commit = api(f"commits/{head}")
+          require([p["sha"] for p in commit["parents"]] == [base], "not based on current main")
+          require(commit["commit"]["verification"]["verified"] and commit["committer"]["id"] == 19864447
+                  and commit["author"]["id"] == 255036717, "not a verified bot commit")
+
+          old, new = changed(base, head, ".github", "040000")
+          before, after = changed(old, new, "requirements-ci.txt", "100644")
+          previous, proposed = blob(before), blob(after)
+          require(len(previous) == len(proposed), "changed line count")
+          differences = [(a, b) for a, b in zip(previous, proposed) if a != b]
+          require(len(differences) == 1, "expected one changed line")
+
+          def version(line):
+              part = r"(0|[1-9][0-9]*)"
+              value = re.fullmatch(tool + "==" + r"\.".join([part] * 3) + "\n", line)
+              require(value and value[1] == major, "not a stable same-major pin")
+              return tuple(map(int, value.groups()))
+
+          original, updated = differences[0]
+          require(version(original) < version(updated), "not an upgrade")
+
+          result = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=100")
+          runs = result["workflow_runs"]
+          require(result["total_count"] == len(runs), "incomplete workflow history")
+          for workflow, expected in jobs.items():
+              matches = [r for r in runs if r["path"] == f".github/workflows/{workflow}"]
+              if not matches or (len(matches) == 1 and matches[0]["status"] != "completed"):
+                  print(f"Waiting for checks: {workflow}")
+                  raise SystemExit(0)
+              require(len(matches) == 1, "ambiguous PR run")
+              run = matches[0]
+              require(run["head_repository"]["id"] == 1174428145 and run["head_branch"] == branch
+                      and run["head_sha"] == head and run["event"] == "pull_request"
+                      and run["conclusion"] == "success", "PR validation unsuccessful")
+              links = run["pull_requests"]
+              require(len(links) == 1 and links[0]["number"] == number and links[0]["base"]["sha"] == base
+                      and links[0]["head"]["sha"] == head, "stale PR validation")
+              attempt = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")
+              require(attempt["total_count"] == len(attempt["jobs"]) == len(expected)
+                      and {j["name"] for j in attempt["jobs"]} == expected, "unexpected jobs")
+              for job in attempt["jobs"]:
+                  require(job["run_id"] == run["id"] and job["run_attempt"] == run["run_attempt"]
+                          and job["head_sha"] == head and job["conclusion"] == "success",
+                          "required job stale or unsuccessful")
+
+          rules = api("rules/branches/main")
+          checks = set().union(*jobs.values())
+          require(any(r["type"] == "pull_request" for r in rules), "missing PR protection")
+          require(any(r["type"] == "required_status_checks" and r["parameters"]["strict_required_status_checks_policy"]
+                      and checks <= {c["context"] for c in r["parameters"]["required_status_checks"]
+                                     if c["integration_id"] == 15368} for r in rules), "missing strict Actions checks")
+          linear = api("rulesets/30085712")
+          require(linear["target"] == "branch" and linear["enforcement"] == "active"
+                  and linear["current_user_can_bypass"] == "never"
+                  and linear["conditions"] == {"ref_name": {"include": ["~ALL"], "exclude": ["refs/heads/main"]}}
+                  and any(rule["type"] == "required_linear_history" for rule in linear["rules"]),
+                  "merge commits must be restricted to main")
+          require(api("git/ref/heads/main")["object"]["sha"] == base, "main advanced")
+          check_pr()
+          result = api(f"pulls/{number}/merge", {"sha": head, "merge_method": "merge",
+                       "commit_title": f"ci: update {tool} to {updated.strip().split('==')[1]} (#{number})",
+                       "commit_message": ""})
+          if not result["merged"]:
+              raise SystemExit("GitHub refused the merge")
