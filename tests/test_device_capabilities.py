@@ -37,7 +37,8 @@ _CONTROLLER = (*_INSIDE, *_OUTSIDE, "coreTemp", "rssi")
     pytest.param("vspluga22", "GrowHub controller", "outlet", _PROBE, id="a22-model-beats-controller-name"),
     pytest.param("VSACA08", "GrowHub controller", "air_conditioner", _PROBE, id="c08-model-beats-controller-name"),
     pytest.param(
-        "VSSBS40", "GrowHub controller", "vseed", ("rTemp", *_PROBE, "seed_current_light_intensity"),
+        "VSSBS40", "GrowHub controller", "vseed",
+        ("rTemp", "hTemp", *_PROBE, "seed_current_light_intensity", "seed_current_fan_level"),
         id="s40-model-beats-controller-name",
     ),
     ("VSCTL001", "Device", "controller", _CONTROLLER),
@@ -636,7 +637,7 @@ async def test_s04_future_metadata_does_not_block_fresh_successor(hass: HomeAssi
                     "outTemp": ("Built-in Temperature", 18.76, "°C"),
                     "outHumi": ("Built-in Humidity", 52.34, "%"), "outVpd": ("Built-in VPD", 0.98, "kPa"),
                     "coreTemp": ("Core Temperature", 38.39, "°C"), "rssi": ("WiFi Signal", -35, "dBm")}),
-    ("VSSBS40", {"rTemp": ("Root Temperature", 25.5, "°C"),
+    ("VSSBS40", {"rTemp": ("Root Temperature", 25.5, "°C"), "hTemp": ("Heater Temperature", 41.62, "°C"),
                  "pTemp": ("Dome Temperature", 23.45, "°C"), "pHumi": ("Dome Humidity", 60.12, "%"),
                  "pVpd": ("VPD", 1.45, "kPa")}),
 ])
@@ -652,7 +653,7 @@ async def test_rest_and_mqtt_readings_keep_names_values_and_units(
     coordinator._build_topic_maps()
     coordinator._tokens = AuthTokens("a", "b", "c", "d")
     sample = {"pTemp": 2345, "pHumi": 6012, "pVpd": 145, "bTemp": 1876, "bHumi": 5234, "bVpd": 98,
-              "coreTemp": 3839, "rssi": -35, "rTemp": 2550, "waterLv": 7500, "waterT": 2226}
+              "coreTemp": 3839, "rssi": -35, "rTemp": 2550, "hTemp": 4162, "waterLv": 7500, "waterT": 2226}
     if model == "VSCTLE42A":
         sample = {"inTemp": 2345, "inHumi": 6012, "inVpd": 145,
                   "outTemp": 1876, "outHumi": 5234, "outVpd": 98,
@@ -677,6 +678,6 @@ async def test_rest_and_mqtt_readings_keep_names_values_and_units(
     await coordinator._handle_mqtt_publish("synthetic/topic/channel/app", json.dumps(sample).encode(), 1)
     for key, reading in expected.items():
         entity = entities[key]
-        mqtt_reading = (reading[0], None, reading[2]) if key == "rTemp" else reading
+        mqtt_reading = (reading[0], None, reading[2]) if key in ("rTemp", "hTemp") else reading
         assert (entity.name, entity.native_value, entity.native_unit_of_measurement) == mqtt_reading
     await coordinator.async_shutdown()

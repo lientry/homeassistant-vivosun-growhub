@@ -130,3 +130,18 @@ async def test_binary_sensor_missing_connected_maps_unknown_and_availability_beh
 
     coordinator.is_mqtt_connected = False
     assert entity.available is False
+
+
+@pytest.mark.parametrize(("model", "device_type"), [("VSSBS40", "vseed"), ("VSCTLE42A", "controller")])
+async def test_heater_binary_sensor_is_vseed_only(hass: HomeAssistant, model: str, device_type: str) -> None:
+    coordinator = _StubCoordinator(model, device_type)
+    entry = MockConfigEntry(domain=DOMAIN, title="t", data={})
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(
+        entry_id=entry.entry_id, coordinator=cast("object", coordinator)
+    )
+    added: list[BinarySensorEntity] = []
+    await async_setup_entry(hass, entry, added.extend)
+    heaters = [entity for entity in added if entity.unique_id == f"vivosun_growhub_{_DEV_ID}_seed_heater"]
+    assert len(heaters) == (1 if device_type == "vseed" else 0)
+    if heaters:
+        assert (heaters[0].name, heaters[0].device_class) == ("Heater", BinarySensorDeviceClass.RUNNING)

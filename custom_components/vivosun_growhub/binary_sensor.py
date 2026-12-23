@@ -12,6 +12,7 @@ from .coordinator import VivosunCoordinator
 from .devices import MODEL_H05
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
+from .vseed import reported_seed
 from .x42 import watch_accessory
 
 if TYPE_CHECKING:
@@ -42,6 +43,8 @@ async def async_setup_entry(
         entities: list[BinarySensorEntity] = [VivosunConnectionBinarySensorEntity(coordinator, device.device_id)]
         if device.model_token == MODEL_H05:
             entities.append(VivosunLowWaterBinarySensorEntity(coordinator, device.device_id))
+        if device.device_type == "vseed":
+            entities.append(VivosunSeedHeaterBinarySensorEntity(coordinator, device.device_id))
         return entities
 
     watch_devices(entry, coordinator, async_add_entities, factory)
@@ -113,3 +116,30 @@ class VivosunLowWaterBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], B
             return raw == 32 if raw in (0, 32) else None
         warning = shadow_slice(self.coordinator, self._device_id, "hmdf").get("water_warning")
         return warning if isinstance(warning, bool) else None
+
+
+class VivosunSeedHeaterBinarySensorEntity(CoordinatorEntity[VivosunCoordinator], BinarySensorEntity):  # type: ignore[misc]
+    """S40 heater state from the reported seed.heaterLv; the device only switches it between 0 and 100."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Heater"
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+    _attr_icon = "mdi:radiator"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_heater"
+
+    @property
+    def available(self) -> bool:
+        return is_entity_available(self.coordinator, self._device_id)
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def is_on(self) -> bool | None:
+        level = reported_seed(self.coordinator, self._device_id).get("heaterLv")
+        return level > 0 if type(level) is int and 0 <= level <= 100 else None
