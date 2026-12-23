@@ -4,12 +4,13 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.components.update import UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
@@ -17,7 +18,8 @@ from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.diagnostics import async_get_config_entry_diagnostics
 from custom_components.vivosun_growhub.exceptions import VivosunConnectionError
-from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo, MqttRoute, RuntimeData
+from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo, FirmwareOffer, MqttRoute, RuntimeData
+from custom_components.vivosun_growhub.mqtt_client import MQTTError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -44,12 +46,12 @@ async def controller(hass: HomeAssistant) -> AsyncIterator[VivosunCoordinator]:
         await coordinator.async_shutdown()
 
 
-async def report(controller: VivosunCoordinator, version: int, installed: str) -> None:
+async def report(controller: VivosunCoordinator, version: int, installed: str, *, block: bool = True) -> None:
     await controller._handle_mqtt_publish(
         "$aws/things/thing/shadow/get/accepted",
         json.dumps({"version": version, "state": {"reported": {"netVer": installed}}}).encode(), 1,
     )
-    await controller.hass.async_block_till_done()
+    await (controller.hass.async_block_till_done() if block else settle())
 
 
 @pytest.mark.parametrize(("installed", "offered", "state"), [
@@ -72,8 +74,9 @@ async def test_device_firmware_offer(
     assert entity.state == state
     assert entity.attributes["installed_version"] == installed
     assert entity.attributes["latest_version"] == (offered if state != "unknown" else None)
-    assert entity.attributes["supported_features"] == 0
-    with pytest.raises(ServiceValidationError):
+    assert entity.attributes["supported_features"] == UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
+    # Offers without a usable download URL (here "unused") can't be installed.
+    with pytest.raises(HomeAssistantError):
         await hass.services.async_call("update", "install", {"entity_id": entity.entity_id}, blocking=True)
 
 
@@ -84,7 +87,7 @@ async def test_firmware_diagnostics_without_capture(hass: HomeAssistant, control
     ))
     controller._build_topic_maps()
     request = controller._api._request_json = AsyncMock(side_effect=[
-        {"version": "1.4.9", "url": "private-image-url"}, {"version": "1.8.5"}, VivosunConnectionError("offline"),
+        {"version": "1.4.9", "url": "http://private-url"}, {"version": "1.8.5"}, VivosunConnectionError("offline"),
     ])
     await report(controller, 1, "1.3.9")
     await report(controller, 2, "1.3.9")
@@ -99,7 +102,7 @@ async def test_firmware_diagnostics_without_capture(hass: HomeAssistant, control
         ("VSCTL002", "1.3.9", "1.4.9"), ("VSCTLE42A", "1.8.5", "1.8.5"),
     ]
     assert request.await_count == 2
-    assert not any(value in json.dumps(result) for value in ("private-image-url", "other-thing", "second-device"))
+    assert not any(value in json.dumps(result) for value in ("private-url", "other-thing", "second-device"))
     await report(controller, 3, "1.4.9")
     result = await async_get_config_entry_diagnostics(hass, entry)
     first, second = result["discovered_devices"]
@@ -113,8 +116,8 @@ async def test_firmware_refresh_failure(
     hass: HomeAssistant, controller: VivosunCoordinator, offered: str, cached: str | None,
 ) -> None:
     controller._async_update_data = AsyncMock(return_value={})
-    request = controller._api.get_firmware_version = AsyncMock(side_effect=[
-        offered, VivosunConnectionError("offline"), "1.3.9",
+    request = controller._api.get_firmware_offer = AsyncMock(side_effect=[
+        FirmwareOffer(offered, None), VivosunConnectionError("offline"), FirmwareOffer("1.3.9", None),
     ])
     await report(controller, 1, "1.3.9")
     entity, = hass.states.async_all("update")
@@ -150,3 +153,111 @@ async def test_firmware_change_supersedes_delayed_offer(hass: HomeAssistant, con
     assert entity.state == "unknown"
     assert entity.attributes["installed_version"] == "1.4.9"
     assert entity.attributes["latest_version"] is None
+
+
+IMAGE = "http://image.example/fw.bin"
+
+
+def mqtt(controller: VivosunCoordinator, *, subscribe: AsyncMock | None = None) -> MagicMock:
+    client = controller._mqtt_client = MagicMock(is_connected=True, publish=AsyncMock(), disconnect=AsyncMock())
+    client.subscribe = subscribe or AsyncMock()
+    return client
+
+
+async def offer_update(hass: HomeAssistant, controller: VivosunCoordinator) -> str:
+    controller._api._request_json = AsyncMock(return_value={"version": "1.4.9", "url": IMAGE})
+    await report(controller, 1, "1.3.9")
+    entity, = hass.states.async_all("update")
+    assert entity.state == "on"
+    return entity.entity_id
+
+
+async def settle() -> None:
+    """Let the install task run; async_block_till_done() would wait for HA's tracked service task."""
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+async def progress(controller: VivosunCoordinator, data: dict[str, object]) -> None:
+    payload = {"msgId": 0, "msgType": 3, "data": data}
+    await controller._handle_mqtt_publish("topic/channel/dev", json.dumps(payload).encode(), 1)
+    await settle()
+
+
+def install(hass: HomeAssistant, entity_id: str) -> asyncio.Task[None]:
+    # A background task, so async_block_till_done() doesn't wait for the install itself.
+    return hass.async_create_background_task(
+        hass.services.async_call("update", "install", {"entity_id": entity_id}, blocking=True), "install",
+    )
+
+
+async def test_install_sends_app_command_and_reports_progress(
+    hass: HomeAssistant, controller: VivosunCoordinator,
+) -> None:
+    entity_id = await offer_update(hass, controller)
+    client = mqtt(controller)
+    task = install(hass, entity_id)
+    await settle()
+    client.subscribe.assert_awaited_once_with([("topic/channel/dev", 1)])
+    topic, payload = client.publish.await_args.args
+    assert topic == "topic/channel/app"
+    assert json.loads(payload) == {"msgId": 0, "msgType": 3, "data": {"ver": "1.4.9", "url": IMAGE}}
+    assert hass.states.get(entity_id).attributes["in_progress"] is True
+    await progress(controller, {"ver": "1.3.9", "prog": 50})
+    state = hass.states.get(entity_id)
+    assert state.attributes["in_progress"] is True and state.attributes["update_percentage"] == 50
+    await progress(controller, {"ver": "1.4.9", "prog": 100})
+    assert not task.done()  # waits for the shadow to confirm the new version
+    await report(controller, 2, "1.4.9", block=False)
+    await task
+    state = hass.states.get(entity_id)
+    assert state.state == "off" and state.attributes["installed_version"] == "1.4.9"
+    assert state.attributes["in_progress"] is False
+
+
+async def test_install_fails_when_device_stays_silent(
+    hass: HomeAssistant, controller: VivosunCoordinator, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.update.INSTALL_START_TIMEOUT", 0.01)
+    entity_id = await offer_update(hass, controller)
+    mqtt(controller)
+    with pytest.raises(HomeAssistantError, match="did not start"):
+        await hass.services.async_call("update", "install", {"entity_id": entity_id}, blocking=True)
+    state = hass.states.get(entity_id)
+    assert state.state == "on" and state.attributes["in_progress"] is False
+
+
+async def test_install_surfaces_device_error(hass: HomeAssistant, controller: VivosunCoordinator) -> None:
+    entity_id = await offer_update(hass, controller)
+    mqtt(controller)
+    task = install(hass, entity_id)
+    await settle()
+    await progress(controller, {"ver": "1.3.9", "prog": 40})
+    await progress(controller, {"ver": "1.3.9", "prog": -5})
+    with pytest.raises(HomeAssistantError, match="error -5"):
+        await task
+    assert hass.states.get(entity_id).attributes["in_progress"] is False
+
+
+async def test_install_without_progress_subscription_waits_for_version(
+    hass: HomeAssistant, controller: VivosunCoordinator, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.update.INSTALL_START_TIMEOUT", 0.01)
+    entity_id = await offer_update(hass, controller)
+    client = mqtt(controller, subscribe=AsyncMock(side_effect=MQTTError("refused")))
+    task = install(hass, entity_id)
+    await settle()
+    client.publish.assert_awaited_once()
+    await asyncio.sleep(0.05)
+    assert not task.done()  # no start timeout without a progress channel
+    await report(controller, 2, "1.4.9", block=False)
+    await task
+    assert hass.states.get(entity_id).state == "off"
+
+
+async def test_install_requires_mqtt(hass: HomeAssistant, controller: VivosunCoordinator) -> None:
+    entity_id = await offer_update(hass, controller)
+    controller._mqtt_client = None
+    with pytest.raises(HomeAssistantError, match="Could not send"):
+        await hass.services.async_call("update", "install", {"entity_id": entity_id}, blocking=True)
+    assert hass.states.get(entity_id).attributes["in_progress"] is False

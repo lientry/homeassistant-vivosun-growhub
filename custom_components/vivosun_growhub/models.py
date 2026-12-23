@@ -25,6 +25,13 @@ class Firmware:
     shadow_version: int
     installed: str
     latest: str | None = None
+    url: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirmwareOffer:
+    version: str
+    url: str | None
 
 
 @dataclass(slots=True, frozen=True)

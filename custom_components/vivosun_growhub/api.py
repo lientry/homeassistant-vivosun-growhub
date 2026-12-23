@@ -53,6 +53,7 @@ from .models import (
     AwsIdentity,
     CaptureDevice,
     DeviceInfo,
+    FirmwareOffer,
     MqttRoute,
     PlanStageInfo,
 )
@@ -123,13 +124,15 @@ class VivosunApiClient:
         _LOGGER.debug("Login succeeded for user_id=%s", redact_identifier(tokens.user_id))
         return tokens
 
-    async def get_firmware_version(self, tokens: AuthTokens, device_id: str, installed: str) -> str | None:
+    async def get_firmware_offer(self, tokens: AuthTokens, device_id: str, installed: str) -> FirmwareOffer | None:
         data = await self._request_json(
             "POST", API_FIRMWARE_PATH, headers=self._auth_headers(tokens),
             json_body={"deviceId": device_id, "version": installed},
         )
-        offered = data.get("version")
-        return offered if is_firmware_version(offered) else None
+        offered, url = data.get("version"), data.get("url")
+        if not is_firmware_version(offered):
+            return None
+        return FirmwareOffer(offered, url if isinstance(url, str) and url.startswith(("http://", "https://")) else None)
 
     async def get_devices(self, tokens: AuthTokens) -> list[DeviceInfo]:
         """Fetch account devices from getTotalList (all categories)."""
