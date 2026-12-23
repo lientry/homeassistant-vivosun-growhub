@@ -18,7 +18,7 @@ jobs:
       github.repository_id == '1174428145' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.id == 1174428145 &&
-      github.event.workflow_run.actor.id == 255036717 &&
+      github.event.workflow_run.actor.id == 29139614 &&
       github.event.workflow_run.conclusion == 'success' &&
       startsWith(github.event.workflow_run.head_branch, 'renovate/')
     runs-on: ubuntu-latest
@@ -83,7 +83,7 @@ jobs:
           def check_pr():
               pr = api(f"pulls/{number}")
               require(pr["state"] == "open" and not pr["draft"] and pr["commits"] == 1, "not a single open change")
-              require(pr["user"]["id"] == 255036717 and pr["user"]["type"] == "Bot", "unexpected author")
+              require(pr["user"]["id"] == 29139614 and pr["user"]["type"] == "Bot", "unexpected author")
               for side, ref, sha in [("base", "main", base), ("head", branch, head)]:
                   source = pr[side]
                   require(source["repo"]["id"] == 1174428145 and source["ref"] == ref and source["sha"] == sha,
@@ -93,7 +93,7 @@ jobs:
           commit = api(f"commits/{head}")
           require([p["sha"] for p in commit["parents"]] == [base], "not based on current main")
           require(commit["commit"]["verification"]["verified"] and commit["committer"]["id"] == 19864447
-                  and commit["author"]["id"] == 255036717, "not a verified bot commit")
+                  and commit["author"]["id"] == 29139614, "not a verified bot commit")
 
           old, new = changed(base, head, ".github", "040000")
           before, after = changed(old, new, "requirements-ci.txt", "100644")

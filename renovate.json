@@ -1,5 +1,21 @@
 {
   "automerge": false,
+  "timezone": "Europe/Berlin",
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": null,
+    "prCreation": "immediate"
+  },
+  "includePaths": [
+    ".github/requirements-ci.txt",
+    "requirements-dev.txt",
+    ".github/workflows/ci.yml",
+    ".github/workflows/hacs.yml",
+    ".github/workflows/hassfest.yml",
+    "custom_components/vivosun_growhub/manifest.json"
+  ],
   "enabledManagers": [
     "github-actions",
     "homeassistant-manifest",
