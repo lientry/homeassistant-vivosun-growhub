@@ -122,6 +122,9 @@ _DeviceValue = TypeVar("_DeviceValue")
 _RECONNECT_BACKOFF_INITIAL = 1.0
 _RECONNECT_BACKOFF_MAX = 60.0
 _RECONNECT_HEALTH_CHECK_SECONDS = 2.0
+# How long after a rotation the replacement may still deliver its copy of a
+# publish the old session already handled.
+_OVERLAP_COPY_WINDOW_SECONDS = 30.0
 _POINT_LOG_WINDOW_SECONDS = 300
 _OUTPUT_MAX_AGE_SECONDS = 180
 _SHADOW_REFRESH_INTERVAL_SECONDS = 30.0
@@ -382,6 +385,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # Credentials the current MQTT session was signed with; a newer set means
         # the session is still due for rotation, also after a failed attempt.
         self._session_credentials: AwsCredentials | None = None
+        # Publishes the current session handles while a replacement overlaps it.
+        self._overlap_handled: set[tuple[str, bytes]] | None = None
         self._capture_devices: list[CaptureDevice] = []
         self._support_shadow_waiters: dict[tuple[str, str], asyncio.Future[dict[str, object]]] = {}
         self._support_capture_task: asyncio.Task[None] | None = None
@@ -2300,7 +2305,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         async def receive_current_session(topic: str, payload: bytes, qos: int) -> None:
             """Ignore delayed publishes from a disconnected MQTT session."""
             if self._mqtt_client is mqtt_client:
-                await self._handle_mqtt_publish(topic, payload, qos)
+                await self._handle_current_publish(topic, payload, qos)
 
         mqtt_client.add_message_callback(receive_current_session)
         self._mqtt_client = mqtt_client
@@ -2479,12 +2484,29 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # an acknowledgement is handled in full only if newer than every document
         # handled, and otherwise only settles the commands it answers.
         early_replies: list[tuple[str, bytes, int]] = []
+        # The old session's own copy of a publish may reach it before the swap and
+        # the replacement's copy only after: handling that second copy would apply
+        # the older document again, after newer ones. Drop each such copy once.
+        old_handled: set[tuple[str, bytes]] = set()
+        # Copies the replacement got before the swap: none of these is still to come.
+        received_early: set[tuple[str, bytes]] = set()
+        swapped_at: list[float] = []
+        self._overlap_handled = old_handled
 
         async def receive_current_session(topic: str, payload: bytes, qos: int) -> None:
             """Ignore publishes from whichever session is not in charge."""
             if self._mqtt_client is new_client:
-                await self._handle_mqtt_publish(topic, payload, qos)
-            elif topic.endswith(("/update/rejected", "/update/accepted")):
+                if old_handled and swapped_at and (
+                    asyncio.get_running_loop().time() - swapped_at[0] > _OVERLAP_COPY_WINDOW_SECONDS
+                ):
+                    old_handled.clear()  # A copy still missing by now is not coming.
+                if (topic, payload) in old_handled:
+                    old_handled.discard((topic, payload))
+                    return
+                await self._handle_current_publish(topic, payload, qos)
+                return
+            received_early.add((topic, payload))
+            if topic.endswith(("/update/rejected", "/update/accepted")):
                 early_replies.append((topic, payload, qos))
 
         new_client.add_message_callback(receive_current_session)
@@ -2500,12 +2522,17 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 return False
             if not new_client.is_connected:
                 raise MQTTConnectionError("Replacement MQTT session disconnected during rotation")
+            old_handled.difference_update(received_early)
+            received_early.clear()
             self._mqtt_client = new_client
             self._session_credentials = credentials
             swapped = True
         finally:
+            if self._overlap_handled is old_handled:
+                self._overlap_handled = None
             if not swapped:
                 await self._close_mqtt_client(new_client)
+        swapped_at.append(asyncio.get_running_loop().time())
 
         # Describe what the replacement holds, not what the old session collected:
         # a stale route would stop a device that returns to it from subscribing.
@@ -2561,6 +2588,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             except (MQTTError, TimeoutError):
                 self._logger.debug("Shadow read after MQTT rotation failed", exc_info=True)
         return True
+
+    async def _handle_current_publish(self, topic: str, payload: bytes, qos: int) -> None:
+        """Handle a publish of the current session, noting it while a replacement overlaps."""
+        if self._overlap_handled is not None:
+            self._overlap_handled.add((topic, payload))
+        await self._handle_mqtt_publish(topic, payload, qos)
 
     async def _close_mqtt_client(self, client: MQTTClient) -> None:
         """Close a session completely, even when the caller is cancelled meanwhile.

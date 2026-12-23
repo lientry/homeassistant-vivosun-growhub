@@ -3282,6 +3282,63 @@ async def test_coordinator_rotation_closes_old_session_when_cancelled_during_rep
     assert not _MqttStub.instances[1].connected
 
 
+async def test_coordinator_rotation_drops_replacement_copies_the_old_session_handled(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    documents = "$aws/things/thing-1/shadow/update/documents"
+    older = b'{"current":{"version":5,"state":{"reported":{"connected":false}}}}'
+    newer = b'{"current":{"version":6,"state":{"reported":{"connected":true}}}}'
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    subscribe = _MqttStub.subscribe
+    disconnect = _MqttStub.disconnect
+
+    async def overlap_on_old_session(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            # Both reach the old session during the overlap; the replacement's
+            # copy of the newer one arrives before the swap.
+            await _MqttStub.instances[0].emit(documents, older)
+            await _MqttStub.instances[0].emit(documents, newer)
+            await self.emit(documents, newer)
+
+    async def late_copy_on_replacement(self: _MqttStub) -> None:
+        if self is _MqttStub.instances[0]:
+            # The replacement's copy of the older document, delayed past the swap.
+            await _MqttStub.instances[1].emit(documents, older)
+        await disconnect(self)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", overlap_on_old_session)
+    monkeypatch.setattr(_MqttStub, "disconnect", late_copy_on_replacement)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    handled: list[bytes] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        if topic == documents:
+            handled.append(payload)
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        # Each document is handled once, in order; the late copy is dropped.
+        assert handled == [older, newer]
+        await _MqttStub.instances[1].emit(documents, older)
+        # A copy is dropped only once: a later identical publish is handled.
+        assert handled == [older, newer, older]
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_coordinator_rotation_replays_only_unseen_acknowledgements(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,
