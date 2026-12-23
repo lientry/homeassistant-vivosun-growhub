@@ -2979,9 +2979,10 @@ async def test_coordinator_credential_rotation_hands_over_without_gap(
         assert coordinator._mqtt_client is new and new.connected
         assert TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1") in {t for t, _ in new.subscribed_topics}
         assert TOPIC_SHADOW_GET_ACCEPTED.format(thing="thing-2") in {t for t, _ in new.subscribed_topics}
-        assert {p[0] for p in new.published} >= {
+        # The reads follow the old session's close, which runs in a task of its own.
+        await _wait_until(lambda: {p[0] for p in new.published} >= {
             TOPIC_SHADOW_GET.format(thing="thing-1"), TOPIC_SHADOW_GET.format(thing="thing-2"),
-        }
+        })
         # Session state survives a gapless handover.
         assert coordinator._shadow_versions.get("thing-1") == 5
 
@@ -3150,7 +3151,7 @@ async def test_coordinator_rotation_finishes_handover_when_a_late_subscription_f
         old = _MqttStub.instances[0]
         await _wait_until(lambda: old.disconnect_calls == 1)
         new = _MqttStub.instances[1]
-        await _wait_until(lambda: TOPIC_SHADOW_GET.format(thing="thing-2") in {p[0] for p in new.published})
+        await _wait_until(lambda: TOPIC_SHADOW_GET.format(thing="thing-1") in {p[0] for p in new.published})
 
         # The replacement did try the late route, the other devices are still read,
         # and the failed route stays untracked for a later retry.
