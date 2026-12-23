@@ -14,7 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
-from custom_components.vivosun_growhub.const import DOMAIN
+from custom_components.vivosun_growhub.const import DOMAIN, OPTION_SUPPORT_CAPTURE_ENABLED
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.diagnostics import async_get_config_entry_diagnostics
 from custom_components.vivosun_growhub.exceptions import VivosunConnectionError
@@ -98,6 +98,7 @@ async def test_firmware_diagnostics_without_capture(hass: HomeAssistant, control
     result = await async_get_config_entry_diagnostics(hass, entry)
     assert not result["coordinator"]["support_capture_active"]
     assert not result["coordinator"]["support_capture_enabled"]
+    assert "firmware_offers" not in result["support_capture"]
     assert [(d["model"], d["installed_version"], d["latest_version"]) for d in result["discovered_devices"]] == [
         ("VSCTL002", "1.3.9", "1.4.9"), ("VSCTLE42A", "1.8.5", "1.8.5"),
     ]
@@ -261,3 +262,20 @@ async def test_install_requires_mqtt(hass: HomeAssistant, controller: VivosunCoo
     with pytest.raises(HomeAssistantError, match="Could not send"):
         await hass.services.async_call("update", "install", {"entity_id": entity_id}, blocking=True)
     assert hass.states.get(entity_id).attributes["in_progress"] is False
+
+
+async def test_firmware_offers_in_support_capture_diagnostics(
+    hass: HomeAssistant, controller: VivosunCoordinator,
+) -> None:
+    entry, = hass.config_entries.async_entries(DOMAIN)
+    hass.config_entries.async_update_entry(entry, options={OPTION_SUPPORT_CAPTURE_ENABLED: True})
+    controller._api._request_json = AsyncMock(return_value={
+        "version": "1.4.9", "url": "https://user:pass@image.example:8443/fw/a.bin?Signature=secret#x",
+    })
+    await report(controller, 1, "1.3.9")
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["support_capture"]["firmware_offers"] == [{
+        "device_id": "dev", "model": "VSCTL002", "installed_version": "1.3.9", "latest_version": "1.4.9",
+        "url": "https://image.example:8443/fw/a.bin",
+    }]
+    assert not any(secret in json.dumps(result) for secret in ("Signature", "secret", "user:pass"))
