@@ -2543,13 +2543,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if not await self._subscribe_uncovered(new_client, covered, new_session_current, track=True):
             return True
 
-        try:
-            await self._cancel_support_capture_task()
-            await self._disconnect_support_capture_probe_client()
-            if self._support_capture.active and new_client is self._mqtt_client:
-                self._schedule_support_capture_initialization()
-        except Exception:
-            self._logger.exception("Failed to restart support capture after MQTT rotation")
+        # A failed cleanup must not keep an active capture from getting its new probe.
+        for cleanup in (self._cancel_support_capture_task, self._disconnect_support_capture_probe_client):
+            try:
+                await cleanup()
+            except Exception:
+                self._logger.exception("Failed to stop the support capture probe during MQTT rotation")
+        if self._support_capture.active and new_client is self._mqtt_client:
+            self._schedule_support_capture_initialization()
 
         # A publish racing the swap could reach neither handler; a full read covers it.
         for device, _route in self._routed_devices(self._devices):
@@ -2572,6 +2573,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             await asyncio.shield(closing)
         except asyncio.CancelledError:
             await asyncio.wait({closing})
+            if not closing.cancelled() and closing.exception() is not None:
+                self._logger.debug("Closing an MQTT session failed during cancellation", exc_info=closing.exception())
             raise
 
     def _control_reports(self, device: DeviceInfo) -> tuple[str, ReportedFields] | None:

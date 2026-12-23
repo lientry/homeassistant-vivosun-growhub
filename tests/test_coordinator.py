@@ -3124,11 +3124,13 @@ async def test_coordinator_rotation_finishes_handover_when_a_late_subscription_f
         name="Device C", online=True, scene_id=66080, device_type="humidifier",
     )
     holder: dict[str, VivosunCoordinator] = {}
+    refused: list[_MqttStub] = []
     subscribe = _MqttStub.subscribe
     disconnect = _MqttStub.disconnect
 
     async def refuse_late_route(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
         if any("thing-3" in topic for topic, _ in topics):
+            refused.append(self)
             raise MQTTConnectionError("refused")
         await subscribe(self, topics)
 
@@ -3150,11 +3152,57 @@ async def test_coordinator_rotation_finishes_handover_when_a_late_subscription_f
         new = _MqttStub.instances[1]
         await _wait_until(lambda: TOPIC_SHADOW_GET.format(thing="thing-2") in {p[0] for p in new.published})
 
-        # The other devices are still read, and the failed route stays untracked for a later retry.
+        # The replacement did try the late route, the other devices are still read,
+        # and the failed route stays untracked for a later retry.
+        assert refused == [new]
         assert TOPIC_SHADOW_GET.format(thing="thing-1") in {p[0] for p in new.published}
         assert "thing-3" not in {route.thing for route in coordinator._subscribed_routes}
         assert coordinator._mqtt_client is new
     finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_restarts_support_capture_when_probe_cleanup_fails(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    holder: dict[str, VivosunCoordinator] = {}
+    rotating: list[bool] = []
+
+    def start_capture() -> None:
+        holder["coordinator"]._support_capture._active = True
+        rotating.append(True)
+
+    _on_credential_refresh(monkeypatch, aws_auth, start_capture)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    holder["coordinator"] = coordinator
+    scheduled: list[object] = []
+    probe_cleanup = coordinator._disconnect_support_capture_probe_client
+
+    async def failing_probe_cleanup() -> None:
+        if rotating:
+            raise RuntimeError("probe close failed")
+        await probe_cleanup()
+
+    monkeypatch.setattr(coordinator, "_disconnect_support_capture_probe_client", failing_probe_cleanup)
+    monkeypatch.setattr(
+        coordinator, "_schedule_support_capture_initialization", lambda: scheduled.append(coordinator._mqtt_client),
+    )
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+        await _wait_until(lambda: bool(scheduled))
+
+        assert scheduled == [_MqttStub.instances[1]]
+    finally:
+        rotating.clear()
+        coordinator._support_capture._active = False
         await coordinator.async_shutdown()
 
 
