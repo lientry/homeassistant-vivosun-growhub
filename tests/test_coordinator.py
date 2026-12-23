@@ -31,6 +31,7 @@ from custom_components.vivosun_growhub.const import (
     TOPIC_SHADOW_GET_ACCEPTED,
     TOPIC_SHADOW_UPDATE,
     TOPIC_SHADOW_UPDATE_ACCEPTED,
+    TOPIC_SHADOW_UPDATE_REJECTED,
 )
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.devices import model_from_client_id
@@ -64,6 +65,8 @@ from custom_components.vivosun_growhub.sensor import async_setup_entry as async_
 from custom_components.vivosun_growhub.support_capture import SUPPORT_CAPTURE_MAX_STAGE_RESULTS
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import aiohttp
     from homeassistant.components.sensor import SensorEntity
     from homeassistant.core import HomeAssistant, State
@@ -2896,6 +2899,150 @@ async def test_coordinator_refresh_loop_triggers_credentials_refresh_and_reconne
     assert aws_auth.calls.count("get_credentials_for_identity") >= 2
 
     await coordinator.async_shutdown()
+
+
+async def test_coordinator_credential_rotation_reconnects_once(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    now = datetime.now(tz=UTC)
+    aws_auth.queue_credentials(_credentials(now + AWS_CREDENTIAL_REFRESH_SKEW + timedelta(seconds=0.5)))
+    aws_auth.queue_credentials(_credentials(now + timedelta(hours=1)))
+    aws_auth.queue_credentials(_credentials(now + timedelta(hours=1)))
+    fetch_credentials = aws_auth.get_credentials_for_identity
+
+    async def slow_refresh(identity: AwsIdentity) -> AwsCredentials:
+        if aws_auth.calls:
+            await asyncio.sleep(0.3)
+        return await fetch_credentials(identity)
+
+    monkeypatch.setattr(aws_auth, "get_credentials_for_identity", slow_refresh)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    await coordinator.async_start()
+    try:
+        await _wait_for_credential_requests(aws_auth, expected_count=2)
+        await _wait_for_mqtt_connected(coordinator, max_wait_seconds=3.0)
+        await asyncio.sleep(2.5)
+
+        assert aws_auth.calls.count("get_credentials_for_identity") == 2
+        assert len(_MqttStub.instances) == 2
+    finally:
+        await coordinator.async_shutdown()
+
+
+def _expiring_then_fresh_credentials(aws_auth: _AwsAuthStub) -> None:
+    now = datetime.now(tz=UTC)
+    aws_auth.queue_credentials(_credentials(now + AWS_CREDENTIAL_REFRESH_SKEW + timedelta(seconds=0.3)))
+    aws_auth.queue_credentials(_credentials(now + timedelta(hours=1)))
+
+
+async def _wait_until(condition: Callable[[], bool], max_wait_seconds: float = 3.0) -> None:
+    async with asyncio.timeout(max_wait_seconds):
+        while True:
+            if condition():
+                return
+            await asyncio.sleep(0.01)
+
+
+async def test_coordinator_credential_rotation_hands_over_without_gap(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    await coordinator.async_start()
+    connected_samples: list[bool] = []
+    sampling = True
+
+    async def sample() -> None:
+        while sampling:
+            connected_samples.append(coordinator.is_mqtt_connected)
+            await asyncio.sleep(0)
+
+    sampler = asyncio.create_task(sample())
+    try:
+        old = _MqttStub.instances[0]
+        await old.emit("$aws/things/thing-1/shadow/get/accepted", b'{"version":5,"state":{"reported":{}}}')
+        await _wait_until(lambda: old.disconnect_calls == 1)
+        new = _MqttStub.instances[1]
+
+        assert len(_MqttStub.instances) == 2
+        assert False not in connected_samples
+        assert coordinator._mqtt_client is new and new.connected
+        assert TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1") in {t for t, _ in new.subscribed_topics}
+        assert TOPIC_SHADOW_GET_ACCEPTED.format(thing="thing-2") in {t for t, _ in new.subscribed_topics}
+        assert {p[0] for p in new.published} >= {
+            TOPIC_SHADOW_GET.format(thing="thing-1"), TOPIC_SHADOW_GET.format(thing="thing-2"),
+        }
+        # Session state survives a gapless handover.
+        assert coordinator._shadow_versions.get("thing-1") == 5
+
+        await old.emit("$aws/things/thing-1/shadow/get/accepted", b'{"version":6,"state":{"reported":{}}}')
+        assert coordinator._shadow_versions.get("thing-1") == 5
+        await new.emit("$aws/things/thing-1/shadow/get/accepted", b'{"version":7,"state":{"reported":{}}}')
+        assert coordinator._shadow_versions.get("thing-1") == 7
+    finally:
+        sampling = False
+        await sampler
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_failed_rotation_keeps_current_session(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        _MqttStub.connect_failures_remaining = 1
+        await _wait_for_mqtt_instances(expected_count=2)
+        await _wait_until(lambda: _MqttStub.instances[1].connect_calls == 1)
+        await asyncio.sleep(0.1)
+
+        assert coordinator._mqtt_client is old and old.connected and old.disconnect_calls == 0
+        assert coordinator.is_mqtt_connected is True
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_dead_session_reconnects_from_scratch(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.coordinator._RECONNECT_HEALTH_CHECK_SECONDS", 0.05)
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    aws_auth.queue_credentials(_credentials(datetime.now(tz=UTC) + timedelta(hours=1)))
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await old.emit("$aws/things/thing-1/shadow/get/accepted", b'{"version":5,"state":{"reported":{}}}')
+        old.connected = False
+        await _wait_for_mqtt_instances(expected_count=2)
+        await _wait_for_mqtt_connected(coordinator)
+
+        assert coordinator._mqtt_client is _MqttStub.instances[1]
+        # Publishes may have been missed while disconnected, so ordering restarts.
+        assert "thing-1" not in coordinator._shadow_versions
+    finally:
+        await coordinator.async_shutdown()
 
 
 async def test_coordinator_reconnect_supervisor_retries_after_failures(
