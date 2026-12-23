@@ -2515,22 +2515,25 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # The swap is done and cannot be retried, so every step below runs even
         # if an earlier one fails. Replies come first: a pending command must not
         # wait out its deadline while the old websocket closes. Publishes the old
-        # session receives from here on are ignored.
-        for early in early_replies:
-            try:
-                if early[0].endswith("/update/accepted") and not self._is_unseen_acknowledgement(*early[:2]):
-                    # Its version was already seen, perhaps only as update/documents:
-                    # settle its commands, but never merge its older desired state.
-                    await self._settle_replayed_ack(*early[:2])
-                else:
-                    await self._handle_mqtt_publish(*early)
-            except Exception:
-                self._logger.exception("Failed to handle an MQTT reply held during rotation")
-        early_replies.clear()
+        # session receives from here on are ignored. The old session is closed
+        # even if the replay is cancelled: nothing else owns it any more.
         try:
-            await self._close_mqtt_client(old_client)
-        except Exception:
-            self._logger.debug("Closing the rotated-out MQTT session failed", exc_info=True)
+            for early in early_replies:
+                try:
+                    if early[0].endswith("/update/accepted") and not self._is_unseen_acknowledgement(*early[:2]):
+                        # Its version was already seen, perhaps only as update/documents:
+                        # settle its commands, but never merge its older desired state.
+                        await self._settle_replayed_ack(*early[:2])
+                    else:
+                        await self._handle_mqtt_publish(*early)
+                except Exception:
+                    self._logger.exception("Failed to handle an MQTT reply held during rotation")
+        finally:
+            early_replies.clear()
+            try:
+                await self._close_mqtt_client(old_client)
+            except Exception:
+                self._logger.debug("Closing the rotated-out MQTT session failed", exc_info=True)
         self._logger.info("Rotated MQTT session for %d devices", len(self._routed_devices(self._devices)))
 
         # Devices an inventory refresh exposed mid-handover.

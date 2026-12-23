@@ -3194,6 +3194,45 @@ async def test_coordinator_rotation_closes_old_session_when_cancelled(
     assert not _MqttStub.instances[1].connected
 
 
+async def test_coordinator_rotation_closes_old_session_when_cancelled_during_replay(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    subscribe = _MqttStub.subscribe
+
+    async def reject_early_on_replacement(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            await self.emit(rejected, b'{"code":400,"clientToken":"held"}')
+
+    monkeypatch.setattr(_MqttStub, "subscribe", reject_early_on_replacement)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    replaying = asyncio.Event()
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def stall_replay(topic: str, payload: bytes, qos: int) -> None:
+        if topic == rejected and len(_MqttStub.instances) > 1 and coordinator._mqtt_client is _MqttStub.instances[1]:
+            replaying.set()
+            await asyncio.Event().wait()
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", stall_replay)
+    await coordinator.async_start()
+    old = _MqttStub.instances[0]
+    await asyncio.wait_for(replaying.wait(), timeout=5)
+    await asyncio.wait_for(coordinator.async_shutdown(), timeout=5)
+
+    assert old.disconnect_calls == 1
+    assert not old.connected
+    assert not _MqttStub.instances[1].connected
+
+
 async def test_coordinator_rotation_replays_only_unseen_acknowledgements(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,
