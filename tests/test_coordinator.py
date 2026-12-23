@@ -3157,6 +3157,53 @@ async def test_coordinator_rotation_replays_only_unseen_acknowledgements(
         await coordinator.async_shutdown()
 
 
+async def test_coordinator_rotation_settles_choice_whose_version_was_already_seen(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    accepted = "$aws/things/thing-1/shadow/update/accepted"
+    # The acknowledgement for version 5 reaches only the replacement, while the
+    # old session already saw version 5 in a full document.
+    ack = b'{"clientToken":"choice","version":5,"state":{"desired":{"light":{"manu":{"lv":40}}}}}'
+    subscribe = _MqttStub.subscribe
+
+    async def acknowledge_early_on_replacement(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            await self.emit(accepted, ack)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", acknowledge_early_on_replacement)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    merged: list[str] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        if topic == accepted:
+            merged.append(topic)
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
+    await coordinator.async_start()
+    try:
+        coordinator._stage_manual_choice("device-1", "light", 40, 40, "choice")
+        old = _MqttStub.instances[0]
+        await old.emit("$aws/things/thing-1/shadow/get/accepted", b'{"version":5,"state":{"reported":{}}}')
+        assert coordinator._shadow_versions.get("thing-1") == 5
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        # The choice is settled by its token, and the older document is never merged.
+        assert "choice" not in coordinator._pending_manual_choices
+        assert merged == []
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_coordinator_rotation_forgets_routes_the_replacement_does_not_hold(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,

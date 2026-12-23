@@ -2396,8 +2396,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
     def _is_unseen_acknowledgement(self, topic: str, payload: bytes) -> bool:
         """True for an update acknowledgement newer than every document handled for its thing.
 
-        Replaying anything older would merge a stale desired state, and an equal
-        version was already handled by the old session.
+        Only such an acknowledgement may be handled in full: merging anything
+        older could apply a stale desired state.
         """
         parts = topic.split("/")
         if len(parts) < 3 or parts[0] != "$aws" or parts[1] != "things":
@@ -2411,6 +2411,17 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return False
         highest = self._shadow_versions.get(parts[2])
         return highest is None or version > highest
+
+    async def _settle_replayed_ack(self, topic: str, payload: bytes) -> None:
+        device_id = self._route_topic_to_device(topic)
+        try:
+            document = self._parse_json_object(payload)
+        except ValueError:
+            return
+        token = document.get("clientToken")
+        if (device_id is not None and isinstance(token, str)
+                and await self._accept_command_ack(device_id, token, document)):
+            self._notify_shadow_changed()
 
     def _track_routes(self, routes: set[MqttRoute]) -> None:
         """Record routes the current session holds, for the devices currently exposed."""
@@ -2454,7 +2465,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # re-read afterwards, but command replies are not part of the shadow: keep
         # any the new session sees early, since the old one may see them only after
         # the swap, when they are ignored. Handling a rejection twice is harmless;
-        # an acknowledgement is replayed only if newer than every document handled.
+        # an acknowledgement is handled in full only if newer than every document
+        # handled, and otherwise only settles the commands it answers.
         early_replies: list[tuple[str, bytes, int]] = []
 
         async def receive_current_session(topic: str, payload: bytes, qos: int) -> None:
@@ -2493,6 +2505,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._logger.info("Rotated MQTT session for %d devices", len(self._routed_devices(self._devices)))
         for early in early_replies:
             if early[0].endswith("/update/accepted") and not self._is_unseen_acknowledgement(*early[:2]):
+                # Its version was already seen, perhaps only as update/documents:
+                # settle its commands, but never merge its older desired state.
+                await self._settle_replayed_ack(*early[:2])
                 continue
             await self._handle_mqtt_publish(*early)
         early_replies.clear()
@@ -2757,6 +2772,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 or not isinstance(token, str) or token in boundary.retired_tokens
                 or (boundary.retired_version is not None and version <= boundary.retired_version)):
             return False
+        return await self._accept_command_ack(device_id, token, document)
+
+    async def _accept_command_ack(self, device_id: str, token: str, document: dict[str, object]) -> bool:
+        """Settle the commands an acknowledgement answers, without merging its shadow state."""
         choice = self._pending_manual_choices.get(token)
         receipt = self._already_confirmed_tokens.get(token)
         if not (
