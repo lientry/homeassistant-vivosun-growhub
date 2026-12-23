@@ -2380,13 +2380,24 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self, mqtt_client: MQTTClient, covered: set[MqttRoute], still_current: Callable[[], bool],
         *, track: bool = False,
     ) -> bool:
-        """Subscribe every exposed device route not yet in covered; False once no longer current."""
+        """Subscribe every exposed device route not yet in covered; False once no longer current.
+
+        Before the swap a failure propagates and keeps the old session in charge.
+        With track, the session is already current: a failed route is logged and
+        left untracked, so the next inventory pass subscribes it again.
+        """
         for device, device_route in self._routed_devices(self._devices):
             if not still_current():
                 return False
             if device_route in covered:
                 continue
-            await mqtt_client.subscribe([(topic, 1) for topic in _route_topics(device_route)])
+            try:
+                await mqtt_client.subscribe([(topic, 1) for topic in _route_topics(device_route)])
+            except (MQTTError, TimeoutError):
+                if not track:
+                    raise
+                self._logger.warning("MQTT subscription for a device failed after rotation; retrying later")
+                continue
             await self._subscribe_rejections(mqtt_client, device, device_route)
             covered.add(device_route)
             if track and still_current():
@@ -2494,23 +2505,33 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             swapped = True
         finally:
             if not swapped:
-                await new_client.disconnect()
+                await self._close_mqtt_client(new_client)
 
         # Describe what the replacement holds, not what the old session collected:
         # a stale route would stop a device that returns to it from subscribing.
         # Owner reservations stay as they are.
         self._subscribed_routes = set()
         self._track_routes(covered)
-        await old_client.disconnect()
-        self._logger.info("Rotated MQTT session for %d devices", len(self._routed_devices(self._devices)))
+        # The swap is done and cannot be retried, so every step below runs even
+        # if an earlier one fails. Replies come first: a pending command must not
+        # wait out its deadline while the old websocket closes. Publishes the old
+        # session receives from here on are ignored.
         for early in early_replies:
-            if early[0].endswith("/update/accepted") and not self._is_unseen_acknowledgement(*early[:2]):
-                # Its version was already seen, perhaps only as update/documents:
-                # settle its commands, but never merge its older desired state.
-                await self._settle_replayed_ack(*early[:2])
-                continue
-            await self._handle_mqtt_publish(*early)
+            try:
+                if early[0].endswith("/update/accepted") and not self._is_unseen_acknowledgement(*early[:2]):
+                    # Its version was already seen, perhaps only as update/documents:
+                    # settle its commands, but never merge its older desired state.
+                    await self._settle_replayed_ack(*early[:2])
+                else:
+                    await self._handle_mqtt_publish(*early)
+            except Exception:
+                self._logger.exception("Failed to handle an MQTT reply held during rotation")
         early_replies.clear()
+        try:
+            await self._close_mqtt_client(old_client)
+        except Exception:
+            self._logger.debug("Closing the rotated-out MQTT session failed", exc_info=True)
+        self._logger.info("Rotated MQTT session for %d devices", len(self._routed_devices(self._devices)))
 
         # Devices an inventory refresh exposed mid-handover.
         def new_session_current() -> bool:
@@ -2519,17 +2540,36 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if not await self._subscribe_uncovered(new_client, covered, new_session_current, track=True):
             return True
 
-        await self._cancel_support_capture_task()
-        await self._disconnect_support_capture_probe_client()
-        if self._support_capture.active and new_client is self._mqtt_client:
-            self._schedule_support_capture_initialization()
+        try:
+            await self._cancel_support_capture_task()
+            await self._disconnect_support_capture_probe_client()
+            if self._support_capture.active and new_client is self._mqtt_client:
+                self._schedule_support_capture_initialization()
+        except Exception:
+            self._logger.exception("Failed to restart support capture after MQTT rotation")
 
         # A publish racing the swap could reach neither handler; a full read covers it.
         for device, _route in self._routed_devices(self._devices):
             if new_client is not self._mqtt_client or not new_client.is_connected:
                 return True
-            await self._async_request_shadow_refresh(device.device_id)
+            try:
+                await self._async_request_shadow_refresh(device.device_id)
+            except (MQTTError, TimeoutError):
+                self._logger.debug("Shadow read after MQTT rotation failed", exc_info=True)
         return True
+
+    async def _close_mqtt_client(self, client: MQTTClient) -> None:
+        """Close a session completely, even when the caller is cancelled meanwhile.
+
+        Once a client is no longer current nothing else closes it, so a cancelled
+        disconnect would leave its websocket open.
+        """
+        closing = asyncio.ensure_future(client.disconnect())
+        try:
+            await asyncio.shield(closing)
+        except asyncio.CancelledError:
+            await asyncio.wait({closing})
+            raise
 
     def _control_reports(self, device: DeviceInfo) -> tuple[str, ReportedFields] | None:
         if device.model_token == MODEL_H05:

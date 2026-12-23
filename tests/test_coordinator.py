@@ -3111,6 +3111,89 @@ async def test_coordinator_rotation_subscribes_untracked_exposed_devices(
         await coordinator.async_shutdown()
 
 
+async def test_coordinator_rotation_finishes_handover_when_a_late_subscription_fails(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    late = DeviceInfo(
+        device_id="device-3", model='3', mqtt_route=MqttRoute("thing-3", "topic/3"),
+        name="Device C", online=True, scene_id=66080, device_type="humidifier",
+    )
+    holder: dict[str, VivosunCoordinator] = {}
+    subscribe = _MqttStub.subscribe
+    disconnect = _MqttStub.disconnect
+
+    async def refuse_late_route(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        if any("thing-3" in topic for topic, _ in topics):
+            raise MQTTConnectionError("refused")
+        await subscribe(self, topics)
+
+    async def expose_late_device(self: _MqttStub) -> None:
+        # An inventory refresh exposing a device while the old session closes.
+        if self is _MqttStub.instances[0]:
+            holder["coordinator"]._devices.append(late)
+        await disconnect(self)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", refuse_late_route)
+    monkeypatch.setattr(_MqttStub, "disconnect", expose_late_device)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    holder["coordinator"] = coordinator
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+        new = _MqttStub.instances[1]
+        await _wait_until(lambda: TOPIC_SHADOW_GET.format(thing="thing-2") in {p[0] for p in new.published})
+
+        # The other devices are still read, and the failed route stays untracked for a later retry.
+        assert TOPIC_SHADOW_GET.format(thing="thing-1") in {p[0] for p in new.published}
+        assert "thing-3" not in {route.thing for route in coordinator._subscribed_routes}
+        assert coordinator._mqtt_client is new
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_closes_old_session_when_cancelled(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    closed: list[_MqttStub] = []
+    disconnect = _MqttStub.disconnect
+
+    async def slow_old_close(self: _MqttStub) -> None:
+        if self is _MqttStub.instances[0] and not closed:
+            closing.set()
+            await release.wait()
+            closed.append(self)
+        await disconnect(self)
+
+    monkeypatch.setattr(_MqttStub, "disconnect", slow_old_close)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    await coordinator.async_start()
+    old = _MqttStub.instances[0]
+    await asyncio.wait_for(closing.wait(), timeout=5)
+    shutdown = asyncio.create_task(coordinator.async_shutdown())
+    await asyncio.sleep(0.05)
+    release.set()
+    await asyncio.wait_for(shutdown, timeout=5)
+
+    assert closed == [old]
+    assert not old.connected
+    assert not _MqttStub.instances[1].connected
+
+
 async def test_coordinator_rotation_replays_only_unseen_acknowledgements(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,
@@ -3180,6 +3263,15 @@ async def test_coordinator_rotation_settles_choice_whose_version_was_already_see
     monkeypatch.setattr(_MqttStub, "subscribe", acknowledge_early_on_replacement)
 
     coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    pending_at_old_close: list[bool] = []
+    disconnect = _MqttStub.disconnect
+
+    async def note_pending_choice(self: _MqttStub) -> None:
+        if self is _MqttStub.instances[0]:
+            pending_at_old_close.append("choice" in coordinator._pending_manual_choices)
+        await disconnect(self)
+
+    monkeypatch.setattr(_MqttStub, "disconnect", note_pending_choice)
     merged: list[str] = []
     handle_publish = coordinator._handle_mqtt_publish
 
@@ -3200,6 +3292,8 @@ async def test_coordinator_rotation_settles_choice_whose_version_was_already_see
         # The choice is settled by its token, and the older document is never merged.
         assert "choice" not in coordinator._pending_manual_choices
         assert merged == []
+        # Settled before the old websocket starts closing, not after.
+        assert pending_at_old_close == [False]
     finally:
         await coordinator.async_shutdown()
 
