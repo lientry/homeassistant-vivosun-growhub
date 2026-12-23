@@ -2590,10 +2590,15 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         return True
 
     async def _handle_current_publish(self, topic: str, payload: bytes, qos: int) -> None:
-        """Handle a publish of the current session, noting it while a replacement overlaps."""
-        if self._overlap_handled is not None:
-            self._overlap_handled.add((topic, payload))
+        """Handle a publish of the current session, noting it while a replacement overlaps.
+
+        It is noted only once handled: closing the old session can interrupt its
+        handler, and then the replacement's copy must still be handled.
+        """
+        overlap = self._overlap_handled
         await self._handle_mqtt_publish(topic, payload, qos)
+        if overlap is not None:
+            overlap.add((topic, payload))
 
     async def _close_mqtt_client(self, client: MQTTClient) -> None:
         """Close a session completely, even when the caller is cancelled meanwhile.

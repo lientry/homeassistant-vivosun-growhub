@@ -3151,12 +3151,12 @@ async def test_coordinator_rotation_finishes_handover_when_a_late_subscription_f
         old = _MqttStub.instances[0]
         await _wait_until(lambda: old.disconnect_calls == 1)
         new = _MqttStub.instances[1]
-        await _wait_until(lambda: TOPIC_SHADOW_GET.format(thing="thing-1") in {p[0] for p in new.published})
+        reads = {TOPIC_SHADOW_GET.format(thing="thing-1"), TOPIC_SHADOW_GET.format(thing="thing-2")}
+        await _wait_until(lambda: {p[0] for p in new.published} >= reads)
 
         # The replacement did try the late route, the other devices are still read,
         # and the failed route stays untracked for a later retry.
         assert refused == [new]
-        assert TOPIC_SHADOW_GET.format(thing="thing-1") in {p[0] for p in new.published}
         assert "thing-3" not in {route.thing for route in coordinator._subscribed_routes}
         assert coordinator._mqtt_client is new
     finally:
@@ -3335,6 +3335,63 @@ async def test_coordinator_rotation_drops_replacement_copies_the_old_session_han
         await _MqttStub.instances[1].emit(documents, older)
         # A copy is dropped only once: a later identical publish is handled.
         assert handled == [older, newer, older]
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_handles_copy_whose_old_handler_was_interrupted(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    documents = "$aws/things/thing-1/shadow/update/documents"
+    document = b'{"current":{"version":5,"state":{"reported":{}}}}'
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    old_receive: list[asyncio.Task[None]] = []
+    subscribe = _MqttStub.subscribe
+    disconnect = _MqttStub.disconnect
+
+    async def deliver_to_old_during_overlap(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            # The old session's receive task starts handling the document.
+            old_receive.append(asyncio.create_task(_MqttStub.instances[0].emit(documents, document)))
+            await asyncio.sleep(0)
+
+    async def interrupt_old_handler(self: _MqttStub) -> None:
+        if self is _MqttStub.instances[0]:
+            # Closing the old session cancels its receive task mid-handler; the
+            # replacement's copy arrives after the swap.
+            old_receive[0].cancel()
+            await asyncio.gather(old_receive[0], return_exceptions=True)
+            await _MqttStub.instances[1].emit(documents, document)
+        await disconnect(self)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", deliver_to_old_during_overlap)
+    monkeypatch.setattr(_MqttStub, "disconnect", interrupt_old_handler)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    completed: list[bytes] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def stall_old_copy(topic: str, payload: bytes, qos: int) -> None:
+        if topic == documents and coordinator._mqtt_client is _MqttStub.instances[0]:
+            await asyncio.Event().wait()
+        await handle_publish(topic, payload, qos)
+        if topic == documents:
+            completed.append(payload)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", stall_old_copy)
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        # The interrupted document is not lost: the replacement's copy is handled.
+        assert completed == [document]
     finally:
         await coordinator.async_shutdown()
 
