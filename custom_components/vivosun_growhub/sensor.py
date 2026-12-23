@@ -683,7 +683,7 @@ class VivosunSeedIrrigationModeSensor(CoordinatorEntity[VivosunCoordinator], Sen
         return {
             "stage": STAGES[state] if type(state) is int and 0 <= state < len(STAGES) else None,
             "irrigation_enabled": bool(current["pumpEn"]) if type(current.get("pumpEn")) is int else None,
-            "start_time": f"{start // 3600:02d}:{start // 60 % 60:02d}"
+            "start_time": f"{start // 3600:02d}:{start // 60 % 60:02d}" + (f":{start % 60:02d}" if start % 60 else "")
             if type(start) is int and 0 <= start < 86400 else None,
             "duration_seconds": current.get("pumpOnDur"),
             "runs_per_day": current.get("pumpDailyRuns"),

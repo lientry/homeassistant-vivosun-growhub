@@ -480,7 +480,16 @@ def test_irrigation_mode_sensor_reflects_active_stage_parameters() -> None:
     assert VivosunSeedIrrigationModeSensor(_coordinator({}), "device-1").native_value is None
 
 
-@pytest.mark.parametrize(("level", "expected"), [(0, False), (100, True), (None, None), (-1, None), (True, None)])
+@pytest.mark.parametrize(("start", "shown"), [(19800, "05:30"), (19859, "05:30:59"), (86400, None), (None, None)])
+def test_irrigation_mode_start_time_keeps_seconds(start: int | None, shown: str | None) -> None:
+    seed = {"curParams": {} if start is None else {"pumpOnTime": start}}
+    attributes = VivosunSeedIrrigationModeSensor(_coordinator(seed), "device-1").extra_state_attributes
+    assert attributes["start_time"] == shown
+
+
+@pytest.mark.parametrize(
+    ("level", "expected"), [(0, False), (100, True), (None, None), (-1, None), (101, None), (True, None)]
+)
 # Captured during Quick Irrigation: reported seed {"quickAct": {"waterTime": 600}, "wtpumpLv": 100}.
 def test_water_pump_binary_sensor_uses_reported_level(level: object, expected: bool | None) -> None:
     seed = {} if level is None else {"wtpumpLv": level}
@@ -495,6 +504,8 @@ def test_water_pump_binary_sensor_uses_reported_level(level: object, expected: b
         ({"wtpumpLv": 0, "heaterLv": 100}, False, False),
         # Captured scheduled run at pumpOnTime 05:30 for pumpOnDur 600 with the heater off.
         ({"wtpumpLv": 100, "heaterLv": 0}, True, False),
+        # Overlap, not cause: Quick Irrigation during heating reads as circulation too.
+        ({"wtpumpLv": 100, "heaterLv": 100, "quickAct": {"waterTime": 600}}, True, True),
         ({"wtpumpLv": 100}, True, None),
         ({"heaterLv": 100}, None, None),
     ],

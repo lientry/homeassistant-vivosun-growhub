@@ -80,11 +80,14 @@ def pump_running(seed: Mapping[str, object]) -> bool | None:
     circulation while the heater runs (15 s on every minute), so a running pump does not mean irrigating.
     """
     level = seed.get("wtpumpLv")
-    return level > 0 if type(level) is int and level >= 0 else None
+    return level > 0 if type(level) is int and 0 <= level <= 100 else None
 
 
 def heating_circulation(seed: Mapping[str, object]) -> bool | None:
-    """Whether the pump runs only to circulate water for the heater (captured: pulses only while heaterLv > 0)."""
+    """Whether the pump runs while the heater heats, when circulation pulses happen (captured while heaterLv > 0).
+
+    It reports overlap, not cause: an irrigation run during heating reads true as well.
+    """
     running = pump_running(seed)
     heater = seed.get("heaterLv")
     if running is None or type(heater) is not int or heater < 0:
