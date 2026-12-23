@@ -3339,6 +3339,108 @@ async def test_coordinator_rotation_drops_replacement_copies_the_old_session_han
         await coordinator.async_shutdown()
 
 
+async def test_coordinator_rotation_keeps_publishes_from_before_the_replacement_subscribed(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    # Replies to reads without a client token repeat byte for byte at one version.
+    reply_topic = TOPIC_SHADOW_GET_ACCEPTED.format(thing="thing-2")
+    reply = b'{"version":5,"timestamp":1,"state":{"reported":{}}}'
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    subscribe = _MqttStub.subscribe
+    disconnect = _MqttStub.disconnect
+
+    async def reply_before_thing_2_is_subscribed(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            assert reply_topic not in {topic for topic, _ in self.subscribed_topics}
+            await _MqttStub.instances[0].emit(reply_topic, reply)
+
+    async def identical_reply_after_swap(self: _MqttStub) -> None:
+        if self is _MqttStub.instances[0]:
+            await _MqttStub.instances[1].emit(reply_topic, reply)
+        await disconnect(self)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", reply_before_thing_2_is_subscribed)
+    monkeypatch.setattr(_MqttStub, "disconnect", identical_reply_after_swap)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    handled: list[bytes] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        if topic == reply_topic:
+            handled.append(payload)
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        # The replacement was not subscribed, so no copy of the first was coming:
+        # the later reply is a publish of its own and is handled.
+        assert handled == [reply, reply]
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_handles_every_replacement_copy_of_repeated_telemetry(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    telemetry = "topic/1/channel/app"
+    same = b'{"inTemp":2100}'
+    later = b'{"inTemp":2200}'
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    subscribe = _MqttStub.subscribe
+    disconnect = _MqttStub.disconnect
+
+    async def telemetry_on_old_session(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            for payload in (same, same, later):
+                await _MqttStub.instances[0].emit(telemetry, payload)
+
+    async def late_copies_on_replacement(self: _MqttStub) -> None:
+        if self is _MqttStub.instances[0]:
+            for payload in (same, same, later):
+                await _MqttStub.instances[1].emit(telemetry, payload)
+        await disconnect(self)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", telemetry_on_old_session)
+    monkeypatch.setattr(_MqttStub, "disconnect", late_copies_on_replacement)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    handled: list[bytes] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        if topic == telemetry:
+            handled.append(payload)
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        # Telemetry is never matched as a duplicate, so the last reading wins.
+        assert handled == [same, same, later, same, same, later]
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_coordinator_rotation_handles_copy_whose_old_handler_was_interrupted(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,

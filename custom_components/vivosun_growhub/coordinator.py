@@ -157,6 +157,17 @@ _CYCLE_READOUT_FIELDS: dict[_Channel, tuple[str, ...]] = {
 }
 
 @dataclass(slots=True)
+class _SessionOverlap:
+    """What the current MQTT session handles while a replacement overlaps it."""
+
+    # Topics the replacement holds a subscription to: only a publish on one of
+    # these also brings the replacement a copy.
+    replacement_topics: set[str] = dataclass_field(default_factory=set)
+    # Shadow publishes on those topics the current session has handled.
+    handled: set[tuple[str, bytes]] = dataclass_field(default_factory=set)
+
+
+@dataclass(slots=True)
 class _PendingField:
     """One requested shadow field, kept separate from actual device reports."""
 
@@ -318,6 +329,11 @@ class _PendingManualChoice:
     timeout: asyncio.TimerHandle
 
 
+def _is_shadow_topic(topic: str) -> bool:
+    """AWS IoT device shadow reply or document, as opposed to channel telemetry."""
+    return topic.startswith("$aws/things/")
+
+
 def _route_topics(route: MqttRoute) -> list[str]:
     """Topics one routed device needs; the session's primary gets them from MQTTClient.required_topics."""
     return [
@@ -386,7 +402,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # the session is still due for rotation, also after a failed attempt.
         self._session_credentials: AwsCredentials | None = None
         # Publishes the current session handles while a replacement overlaps it.
-        self._overlap_handled: set[tuple[str, bytes]] | None = None
+        self._overlap: _SessionOverlap | None = None
         self._capture_devices: list[CaptureDevice] = []
         self._support_shadow_waiters: dict[tuple[str, str], asyncio.Future[dict[str, object]]] = {}
         self._support_capture_task: asyncio.Task[None] | None = None
@@ -2377,24 +2393,35 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if track and still_current():
             self._subscribed_routes.add(route)
 
-    async def _subscribe_rejections(self, mqtt_client: MQTTClient, device: DeviceInfo, route: MqttRoute) -> None:
-        """Watch cloud command rejections; optional, so missing permissions must not break the session."""
+    async def _subscribe_rejections(
+        self, mqtt_client: MQTTClient, device: DeviceInfo, route: MqttRoute,
+        subscribed: set[str] | None = None,
+    ) -> None:
+        """Watch cloud command rejections; optional, so missing permissions must not break the session.
+
+        A topic the broker acknowledged is added to subscribed, when given.
+        """
         if device.device_type != "controller" and device.model_token != MODEL_A22:
             return
+        topic = TOPIC_SHADOW_UPDATE_REJECTED.format(thing=route.thing)
         try:
-            await mqtt_client.subscribe([(TOPIC_SHADOW_UPDATE_REJECTED.format(thing=route.thing), 1)])
+            await mqtt_client.subscribe([(topic, 1)])
         except (MQTTError, TimeoutError):
             self._logger.warning("Cloud command rejection subscription unavailable; timeout remains active")
+            return
+        if subscribed is not None:
+            subscribed.add(topic)
 
     async def _subscribe_uncovered(
         self, mqtt_client: MQTTClient, covered: set[MqttRoute], still_current: Callable[[], bool],
-        *, track: bool = False,
+        *, track: bool = False, subscribed: set[str] | None = None,
     ) -> bool:
         """Subscribe every exposed device route not yet in covered; False once no longer current.
 
         Before the swap a failure propagates and keeps the old session in charge.
         With track, the session is already current: a failed route is logged and
-        left untracked, so the next inventory pass subscribes it again.
+        left untracked, so the next inventory pass subscribes it again. Topics the
+        broker acknowledged are added to subscribed, when given.
         """
         for device, device_route in self._routed_devices(self._devices):
             if not still_current():
@@ -2408,7 +2435,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     raise
                 self._logger.warning("MQTT subscription for a device failed after rotation; retrying later")
                 continue
-            await self._subscribe_rejections(mqtt_client, device, device_route)
+            if subscribed is not None:
+                subscribed.update(_route_topics(device_route))
+            await self._subscribe_rejections(mqtt_client, device, device_route, subscribed)
             covered.add(device_route)
             if track and still_current():
                 self._track_routes({device_route})
@@ -2489,14 +2518,23 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # an acknowledgement is handled in full only if newer than every document
         # handled, and otherwise only settles the commands it answers.
         early_replies: list[tuple[str, bytes, int]] = []
-        # The old session's own copy of a publish may reach it before the swap and
-        # the replacement's copy only after: handling that second copy would apply
-        # the older document again, after newer ones. Drop each such copy once.
-        old_handled: set[tuple[str, bytes]] = set()
+        # The old session's own copy of a shadow publish may reach it before the
+        # swap and the replacement's copy only after: handling that second copy
+        # would apply the older document again, after newer ones. Drop each such
+        # copy once. Only shadow publishes are matched: each carries its version,
+        # timestamp or client token, so equal bytes mean the same publish, or at
+        # most a read reply without token carrying the very same state (every read
+        # whose reply does more than merge state sends a client token). Channel
+        # telemetry can repeat byte for byte, and a late copy of it is followed by
+        # the newer readings on the same session anyway. A publish is recorded only
+        # once the replacement is subscribed to its topic: before that no copy is
+        # coming, and a record would only match some later publish.
+        overlap = _SessionOverlap()
+        old_handled = overlap.handled
         # Copies the replacement got before the swap: none of these is still to come.
         received_early: set[tuple[str, bytes]] = set()
         swapped_at: list[float] = []
-        self._overlap_handled = old_handled
+        self._overlap = overlap
 
         async def receive_current_session(topic: str, payload: bytes, qos: int) -> None:
             """Ignore publishes from whichever session is not in charge."""
@@ -2510,7 +2548,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     return
                 await self._handle_current_publish(topic, payload, qos)
                 return
-            received_early.add((topic, payload))
+            if _is_shadow_topic(topic):
+                received_early.add((topic, payload))
             if topic.endswith(("/update/rejected", "/update/accepted")):
                 early_replies.append((topic, payload, qos))
 
@@ -2518,12 +2557,15 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         covered: set[MqttRoute] = set()
         swapped = False
         try:
-            await new_client.connect()
+            await new_client.connect()  # Also subscribes the primary route.
             covered.add(route)
-            await self._subscribe_rejections(new_client, primary, route)
+            overlap.replacement_topics.update(_route_topics(route))
+            await self._subscribe_rejections(new_client, primary, route, overlap.replacement_topics)
             # Every exposed device, not only tracked routes: one whose subscription
             # raced an earlier swap would otherwise never be subscribed again.
-            if not await self._subscribe_uncovered(new_client, covered, old_session_current):
+            if not await self._subscribe_uncovered(
+                new_client, covered, old_session_current, subscribed=overlap.replacement_topics,
+            ):
                 return False
             if not new_client.is_connected:
                 raise MQTTConnectionError("Replacement MQTT session disconnected during rotation")
@@ -2533,8 +2575,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._session_credentials = credentials
             swapped = True
         finally:
-            if self._overlap_handled is old_handled:
-                self._overlap_handled = None
+            if self._overlap is overlap:
+                self._overlap = None
             if not swapped:
                 await self._close_mqtt_client(new_client)
         swapped_at.append(asyncio.get_running_loop().time())
@@ -2600,10 +2642,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         It is noted only once handled: closing the old session can interrupt its
         handler, and then the replacement's copy must still be handled.
         """
-        overlap = self._overlap_handled
+        overlap = self._overlap
+        # Decided on arrival: a subscription completing meanwhile brings no copy of this.
+        record = overlap is not None and _is_shadow_topic(topic) and topic in overlap.replacement_topics
         await self._handle_mqtt_publish(topic, payload, qos)
-        if overlap is not None:
-            overlap.add((topic, payload))
+        if record and overlap is not None:
+            overlap.handled.add((topic, payload))
 
     async def _close_mqtt_client(self, client: MQTTClient) -> None:
         """Close a session completely, even when the caller is cancelled meanwhile.
