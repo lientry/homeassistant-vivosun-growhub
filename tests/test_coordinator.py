@@ -3111,6 +3111,52 @@ async def test_coordinator_rotation_subscribes_untracked_exposed_devices(
         await coordinator.async_shutdown()
 
 
+async def test_coordinator_rotation_replays_only_unseen_acknowledgements(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    accepted = "$aws/things/thing-1/shadow/update/accepted"
+    stale = b'{"clientToken":"stale","version":3,"state":{"desired":{}}}'
+    seen = b'{"clientToken":"seen","version":5,"state":{"desired":{}}}'
+    unseen = b'{"clientToken":"unseen","version":9,"state":{"desired":{}}}'
+    subscribe = _MqttStub.subscribe
+
+    async def acknowledge_early_on_replacement(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            for payload in (stale, seen, unseen):
+                await self.emit(accepted, payload)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", acknowledge_early_on_replacement)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    handled: list[tuple[bytes, bool]] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        if topic == accepted:
+            handled.append((payload, coordinator._mqtt_client is _MqttStub.instances[-1]))
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        # The old session has already handled version 5 for this thing.
+        await old.emit("$aws/things/thing-1/shadow/get/accepted", b'{"version":5,"state":{"reported":{}}}')
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        # Only the acknowledgement newer than everything handled is replayed.
+        assert handled == [(unseen, True)]
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_coordinator_rotation_forgets_routes_the_replacement_does_not_hold(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,

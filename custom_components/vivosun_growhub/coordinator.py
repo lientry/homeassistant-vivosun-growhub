@@ -2393,6 +2393,25 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 self._track_routes({device_route})
         return still_current()
 
+    def _is_unseen_acknowledgement(self, topic: str, payload: bytes) -> bool:
+        """True for an update acknowledgement newer than every document handled for its thing.
+
+        Replaying anything older would merge a stale desired state, and an equal
+        version was already handled by the old session.
+        """
+        parts = topic.split("/")
+        if len(parts) < 3 or parts[0] != "$aws" or parts[1] != "things":
+            return False
+        try:
+            document = self._parse_json_object(payload)
+        except ValueError:
+            return False
+        version = document.get("version")
+        if type(version) is not int or version < 0:
+            return False
+        highest = self._shadow_versions.get(parts[2])
+        return highest is None or version > highest
+
     def _track_routes(self, routes: set[MqttRoute]) -> None:
         """Record routes the current session holds, for the devices currently exposed."""
         for device, device_route in self._routed_devices(self._devices):
@@ -2432,17 +2451,18 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             label="main",
         )
         # Both sessions receive every publish until the swap. Shadow documents are
-        # re-read afterwards, but a rejection is not part of the shadow: keep any
-        # the new session sees early, since the old one may see it only after the
-        # swap, when it is ignored. Handling a rejection twice is harmless.
-        early_rejections: list[tuple[str, bytes, int]] = []
+        # re-read afterwards, but command replies are not part of the shadow: keep
+        # any the new session sees early, since the old one may see them only after
+        # the swap, when they are ignored. Handling a rejection twice is harmless;
+        # an acknowledgement is replayed only if newer than every document handled.
+        early_replies: list[tuple[str, bytes, int]] = []
 
         async def receive_current_session(topic: str, payload: bytes, qos: int) -> None:
             """Ignore publishes from whichever session is not in charge."""
             if self._mqtt_client is new_client:
                 await self._handle_mqtt_publish(topic, payload, qos)
-            elif topic.endswith("/update/rejected"):
-                early_rejections.append((topic, payload, qos))
+            elif topic.endswith(("/update/rejected", "/update/accepted")):
+                early_replies.append((topic, payload, qos))
 
         new_client.add_message_callback(receive_current_session)
         covered: set[MqttRoute] = set()
@@ -2471,9 +2491,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._track_routes(covered)
         await old_client.disconnect()
         self._logger.info("Rotated MQTT session for %d devices", len(self._routed_devices(self._devices)))
-        for early in early_rejections:
+        for early in early_replies:
+            if early[0].endswith("/update/accepted") and not self._is_unseen_acknowledgement(*early[:2]):
+                continue
             await self._handle_mqtt_publish(*early)
-        early_rejections.clear()
+        early_replies.clear()
 
         # Devices an inventory refresh exposed mid-handover.
         def new_session_current() -> bool:
