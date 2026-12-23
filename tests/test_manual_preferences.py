@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import timedelta
@@ -539,6 +540,39 @@ async def test_rapid_acceptance_old_ack_and_rejected_new_request(hass: HomeAssis
         newest = mqtt.published[-1][1]
         await _ingress(coordinator, 1, "update/rejected", {"clientToken": newest["clientToken"], "code": 409})
         assert prefs.selection("device-1", "light") == 70
+    finally:
+        await coordinator._disconnect_mqtt_client()
+
+
+async def test_interrupted_save_leaves_choice_for_another_copy_of_the_ack(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coordinator, mqtt, prefs = await _setup(hass)
+    try:
+        light = VivosunLightEntity(coordinator, "device-1")
+        await light.async_turn_on(brightness=128)
+        command = mqtt.published[-1][1]
+        saving = asyncio.Event()
+        remember = prefs.async_remember
+
+        async def stalled_remember(*args: object) -> None:
+            saving.set()
+            await asyncio.Event().wait()
+
+        # The old MQTT session closes while its handler is saving the choice.
+        monkeypatch.setattr(prefs, "async_remember", stalled_remember)
+        first = asyncio.create_task(_ack(coordinator, 1, command, 2))
+        await saving.wait()
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+        assert prefs.selection("device-1", "light") is None
+        assert command["clientToken"] in coordinator._pending_manual_choices
+
+        # The replacement's copy of the same acknowledgement completes it.
+        monkeypatch.setattr(prefs, "async_remember", remember)
+        await _ack(coordinator, 1, command, 2)
+        assert prefs.selection("device-1", "light") == 50
+        assert command["clientToken"] not in coordinator._pending_manual_choices
     finally:
         await coordinator._disconnect_mqtt_client()
 

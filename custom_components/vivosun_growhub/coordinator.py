@@ -1438,16 +1438,21 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         manual = component.get("manu") if isinstance(component, dict) else None
         if not isinstance(manual, dict) or manual.get("lv") != candidate.shadow_level:
             return
-        self._discard_manual_choice(token, device_id)
         preferences = self.manual_preferences
         if preferences is None or not self.manual_memory_enabled(device_id, candidate.channel):
+            self._discard_manual_choice(token, device_id)
             return
         key = (candidate.device_id, candidate.channel)
         async with self._manual_choice_lock:
             if candidate.generation <= self._last_accepted_manual_generation.get(key, 0):
+                self._discard_manual_choice(token, device_id)
                 return
-            self._last_accepted_manual_generation[key] = candidate.generation
+            # The choice stays pending until it is saved: an interrupted save (an
+            # MQTT session closing mid-handler) leaves it for another copy of the
+            # acknowledgement to complete.
             await preferences.async_remember(candidate.device_id, candidate.channel, candidate.selection)
+            self._last_accepted_manual_generation[key] = candidate.generation
+            self._discard_manual_choice(token, device_id)
 
     async def async_publish_selected_fan_level(
         self, *, device_id: str, channel: str, shadow_level: int,
