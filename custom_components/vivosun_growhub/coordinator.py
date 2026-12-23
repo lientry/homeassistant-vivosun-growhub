@@ -379,6 +379,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._device_listeners: list[tuple[Callable[[list[DeviceInfo]], None], bool]] = []
         self._route_owners: dict[MqttRoute, str] = {}
         self._subscribed_routes: set[MqttRoute] = set()
+        # Credentials the current MQTT session was signed with; a newer set means
+        # the session is still due for rotation, also after a failed attempt.
+        self._session_credentials: AwsCredentials | None = None
         self._capture_devices: list[CaptureDevice] = []
         self._support_shadow_waiters: dict[tuple[str, str], asyncio.Future[dict[str, object]]] = {}
         self._support_capture_task: asyncio.Task[None] | None = None
@@ -2279,6 +2282,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if selected is None or self._shutdown_event.is_set():
             return
         primary, route = selected
+        credentials = self._aws_credentials
         mqtt_client = MQTTClient(
             websocket_url=self._mqtt_websocket_url(),
             thing=route.thing,
@@ -2300,6 +2304,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
         mqtt_client.add_message_callback(receive_current_session)
         self._mqtt_client = mqtt_client
+        self._session_credentials = credentials
         self._route_owners[route] = primary.device_id
         self._subscribed_routes.add(route)
 
@@ -2371,6 +2376,30 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         except (MQTTError, TimeoutError):
             self._logger.warning("Cloud command rejection subscription unavailable; timeout remains active")
 
+    async def _subscribe_uncovered(
+        self, mqtt_client: MQTTClient, covered: set[MqttRoute], still_current: Callable[[], bool],
+        *, track: bool = False,
+    ) -> bool:
+        """Subscribe every exposed device route not yet in covered; False once no longer current."""
+        for device, device_route in self._routed_devices(self._devices):
+            if not still_current():
+                return False
+            if device_route in covered:
+                continue
+            await mqtt_client.subscribe([(topic, 1) for topic in _route_topics(device_route)])
+            await self._subscribe_rejections(mqtt_client, device, device_route)
+            covered.add(device_route)
+            if track and still_current():
+                self._track_routes({device_route})
+        return still_current()
+
+    def _track_routes(self, routes: set[MqttRoute]) -> None:
+        """Record routes the current session holds, for the devices currently exposed."""
+        for device, device_route in self._routed_devices(self._devices):
+            if device_route in routes:
+                self._route_owners[device_route] = device.device_id
+                self._subscribed_routes.add(device_route)
+
     async def _rotate_mqtt(self) -> bool:
         """Replace a healthy session with a freshly signed one, without a disconnected gap.
 
@@ -2394,6 +2423,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return (not self._shutdown_event.is_set() and old_client is self._mqtt_client
                     and old_client.is_connected and current is not None and current.mqtt_route == route)
 
+        credentials = self._aws_credentials
         new_client = MQTTClient(
             websocket_url=self._mqtt_websocket_url(),
             thing=route.thing,
@@ -2401,44 +2431,52 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             client_id=f"ha-vivosun-{primary.device_id[:12]}-{uuid4().hex[:8]}",
             label="main",
         )
+        # Both sessions receive every publish until the swap. Shadow documents are
+        # re-read afterwards, but a rejection is not part of the shadow: keep any
+        # the new session sees early, since the old one may see it only after the
+        # swap, when it is ignored. Handling a rejection twice is harmless.
+        early_rejections: list[tuple[str, bytes, int]] = []
+
+        async def receive_current_session(topic: str, payload: bytes, qos: int) -> None:
+            """Ignore publishes from whichever session is not in charge."""
+            if self._mqtt_client is new_client:
+                await self._handle_mqtt_publish(topic, payload, qos)
+            elif topic.endswith("/update/rejected"):
+                early_rejections.append((topic, payload, qos))
+
+        new_client.add_message_callback(receive_current_session)
+        covered: set[MqttRoute] = set()
         swapped = False
         try:
             await new_client.connect()
-            covered = {route}
+            covered.add(route)
             await self._subscribe_rejections(new_client, primary, route)
-            for device, device_route in self._routed_devices(self._devices):
-                if not old_session_current():
-                    break
-                if device_route in covered or device_route not in self._subscribed_routes:
-                    continue
-                await new_client.subscribe([(topic, 1) for topic in _route_topics(device_route)])
-                await self._subscribe_rejections(new_client, device, device_route)
-                covered.add(device_route)
-            if not old_session_current():
+            # Every exposed device, not only tracked routes: one whose subscription
+            # raced an earlier swap would otherwise never be subscribed again.
+            if not await self._subscribe_uncovered(new_client, covered, old_session_current):
                 return False
-
-            async def receive_current_session(topic: str, payload: bytes, qos: int) -> None:
-                """Ignore publishes from whichever session is not in charge."""
-                if self._mqtt_client is new_client:
-                    await self._handle_mqtt_publish(topic, payload, qos)
-
-            new_client.add_message_callback(receive_current_session)
+            if not new_client.is_connected:
+                raise MQTTConnectionError("Replacement MQTT session disconnected during rotation")
             self._mqtt_client = new_client
+            self._session_credentials = credentials
             swapped = True
         finally:
             if not swapped:
                 await new_client.disconnect()
 
+        self._track_routes(covered)
         await old_client.disconnect()
         self._logger.info("Rotated MQTT session for %d devices", len(self._routed_devices(self._devices)))
+        for early in early_rejections:
+            await self._handle_mqtt_publish(*early)
+        early_rejections.clear()
 
-        # Routes an inventory refresh subscribed on the old session mid-handover.
-        for device, device_route in self._routed_devices(self._devices):
-            if new_client is not self._mqtt_client or not new_client.is_connected:
-                return True
-            if device_route not in covered and device_route in self._subscribed_routes:
-                await new_client.subscribe([(topic, 1) for topic in _route_topics(device_route)])
-                await self._subscribe_rejections(new_client, device, device_route)
+        # Devices an inventory refresh exposed mid-handover.
+        def new_session_current() -> bool:
+            return new_client is self._mqtt_client and new_client.is_connected
+
+        if not await self._subscribe_uncovered(new_client, covered, new_session_current, track=True):
+            return True
 
         await self._cancel_support_capture_task()
         await self._disconnect_support_capture_probe_client()
@@ -3789,7 +3827,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 if self._mqtt_primary() is None:
                     continue
 
-                if not reconnect_requested and self.is_mqtt_connected and not self._credentials_need_refresh():
+                if (not reconnect_requested and self.is_mqtt_connected and not self._credentials_need_refresh()
+                        and not self._session_needs_rotation()):
                     continue
 
                 if await self._attempt_reconnect():
@@ -3830,6 +3869,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             except Exception:
                 self._logger.warning("MQTT reconnect attempt failed", exc_info=True)
                 return False
+
+    def _session_needs_rotation(self) -> bool:
+        """True while the live session is signed with older credentials than the current set."""
+        return self._mqtt_client is not None and self._session_credentials is not self._aws_credentials
 
     def _credentials_need_refresh(self) -> bool:
         credentials = self._aws_credentials
