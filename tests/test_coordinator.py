@@ -3111,6 +3111,32 @@ async def test_coordinator_rotation_subscribes_untracked_exposed_devices(
         await coordinator.async_shutdown()
 
 
+async def test_coordinator_rotation_forgets_routes_the_replacement_does_not_hold(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    holder: dict[str, VivosunCoordinator] = {}
+    stale = MqttRoute("thing-old", "topic/old")
+    # A route a device used before moving; if it returns, it must subscribe again.
+    _on_credential_refresh(monkeypatch, aws_auth, lambda: holder["coordinator"]._subscribed_routes.add(stale))
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    holder["coordinator"] = coordinator
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        assert stale not in coordinator._subscribed_routes
+        assert {route.thing for route in coordinator._subscribed_routes} == {"thing-1", "thing-2"}
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_coordinator_rotation_keeps_rejections_seen_before_swap(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,

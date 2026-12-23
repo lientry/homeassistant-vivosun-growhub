@@ -2464,6 +2464,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if not swapped:
                 await new_client.disconnect()
 
+        # Describe what the replacement holds, not what the old session collected:
+        # a stale route would stop a device that returns to it from subscribing.
+        # Owner reservations stay as they are.
+        self._subscribed_routes = set()
         self._track_routes(covered)
         await old_client.disconnect()
         self._logger.info("Rotated MQTT session for %d devices", len(self._routed_devices(self._devices)))
