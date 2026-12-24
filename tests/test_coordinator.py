@@ -3390,6 +3390,57 @@ async def test_coordinator_rotation_keeps_publishes_from_before_the_replacement_
         await coordinator.async_shutdown()
 
 
+async def test_coordinator_rotation_drops_late_copies_from_while_a_subscription_was_in_flight(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    documents = "$aws/things/thing-2/shadow/update/documents"
+    older = b'{"current":{"version":5,"state":{"reported":{"connected":false}}}}'
+    newer = b'{"current":{"version":6,"state":{"reported":{"connected":true}}}}'
+    subscribe = _MqttStub.subscribe
+    disconnect = _MqttStub.disconnect
+
+    async def deliver_while_subscribing(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        if self is not _MqttStub.instances[0] and any(topic == documents for topic, _ in topics):
+            # Requested but not yet acknowledged: the broker may already deliver copies.
+            await _MqttStub.instances[0].emit(documents, older)
+            await _MqttStub.instances[0].emit(documents, newer)
+            await self.emit(documents, newer)
+        await subscribe(self, topics)
+
+    async def late_copy_on_replacement(self: _MqttStub) -> None:
+        if self is _MqttStub.instances[0]:
+            await _MqttStub.instances[1].emit(documents, older)
+        await disconnect(self)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", deliver_while_subscribing)
+    monkeypatch.setattr(_MqttStub, "disconnect", late_copy_on_replacement)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    handled: list[bytes] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        if topic == documents:
+            handled.append(payload)
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        # The late copy of the older document is dropped, not merged after the newer.
+        assert handled == [older, newer]
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_coordinator_rotation_handles_every_replacement_copy_of_repeated_telemetry(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,

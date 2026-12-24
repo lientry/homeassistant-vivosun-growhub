@@ -160,8 +160,8 @@ _CYCLE_READOUT_FIELDS: dict[_Channel, tuple[str, ...]] = {
 class _SessionOverlap:
     """What the current MQTT session handles while a replacement overlaps it."""
 
-    # Topics the replacement holds a subscription to: only a publish on one of
-    # these also brings the replacement a copy.
+    # Topics the replacement has requested a subscription to: only a publish on
+    # one of these can also bring the replacement a copy.
     replacement_topics: set[str] = dataclass_field(default_factory=set)
     # Shadow publishes on those topics the current session has handled.
     handled: set[tuple[str, bytes]] = dataclass_field(default_factory=set)
@@ -2412,18 +2412,17 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
     ) -> None:
         """Watch cloud command rejections; optional, so missing permissions must not break the session.
 
-        A topic the broker acknowledged is added to subscribed, when given.
+        The topic is added to subscribed, when given, as soon as it is requested.
         """
         if device.device_type != "controller" and device.model_token != MODEL_A22:
             return
         topic = TOPIC_SHADOW_UPDATE_REJECTED.format(thing=route.thing)
+        if subscribed is not None:
+            subscribed.add(topic)
         try:
             await mqtt_client.subscribe([(topic, 1)])
         except (MQTTError, TimeoutError):
             self._logger.warning("Cloud command rejection subscription unavailable; timeout remains active")
-            return
-        if subscribed is not None:
-            subscribed.add(topic)
 
     async def _subscribe_uncovered(
         self, mqtt_client: MQTTClient, covered: set[MqttRoute], still_current: Callable[[], bool],
@@ -2433,14 +2432,16 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
         Before the swap a failure propagates and keeps the old session in charge.
         With track, the session is already current: a failed route is logged and
-        left untracked, so the next inventory pass subscribes it again. Topics the
-        broker acknowledged are added to subscribed, when given.
+        left untracked, so the next inventory pass subscribes it again. Topics are
+        added to subscribed, when given, as soon as they are requested.
         """
         for device, device_route in self._routed_devices(self._devices):
             if not still_current():
                 return False
             if device_route in covered:
                 continue
+            if subscribed is not None:
+                subscribed.update(_route_topics(device_route))
             try:
                 await mqtt_client.subscribe([(topic, 1) for topic in _route_topics(device_route)])
             except (MQTTError, TimeoutError):
@@ -2448,8 +2449,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     raise
                 self._logger.warning("MQTT subscription for a device failed after rotation; retrying later")
                 continue
-            if subscribed is not None:
-                subscribed.update(_route_topics(device_route))
             await self._subscribe_rejections(mqtt_client, device, device_route, subscribed)
             covered.add(device_route)
             if track and still_current():
@@ -2540,8 +2539,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # whose reply does more than merge state sends a client token). Channel
         # telemetry can repeat byte for byte, and a late copy of it is followed by
         # the newer readings on the same session anyway. A publish is recorded only
-        # once the replacement is subscribed to its topic: before that no copy is
-        # coming, and a record would only match some later publish.
+        # once the replacement has requested its topic: before that no copy is
+        # coming. From the request on it is recorded, as the broker may deliver
+        # copies before it acknowledges the subscription; a record no copy matches
+        # can only match an identical shadow publish, so recording early is harmless
+        # where recording late would let a stale copy through.
         overlap = _SessionOverlap()
         old_handled = overlap.handled
         # Copies the replacement got before the swap: none of these is still to come.
@@ -2570,9 +2572,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         covered: set[MqttRoute] = set()
         swapped = False
         try:
+            overlap.replacement_topics.update(_route_topics(route))
             await new_client.connect()  # Also subscribes the primary route.
             covered.add(route)
-            overlap.replacement_topics.update(_route_topics(route))
             await self._subscribe_rejections(new_client, primary, route, overlap.replacement_topics)
             # Every exposed device, not only tracked routes: one whose subscription
             # raced an earlier swap would otherwise never be subscribed again.
@@ -2656,7 +2658,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         handler, and then the replacement's copy must still be handled.
         """
         overlap = self._overlap
-        # Decided on arrival: a subscription completing meanwhile brings no copy of this.
+        # Decided on arrival: a subscription requested meanwhile brings no copy of this.
         record = overlap is not None and _is_shadow_topic(topic) and topic in overlap.replacement_topics
         await self._handle_mqtt_publish(topic, payload, qos)
         if record and overlap is not None:
