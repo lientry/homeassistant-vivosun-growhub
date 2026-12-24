@@ -3116,21 +3116,22 @@ async def test_coordinator_rotation_finishes_handover_when_a_late_subscription_f
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,
 ) -> None:
-    api = _ApiStub()
+    api = _GardenApiStub()
     aws_auth = _AwsAuthStub()
     _expiring_then_fresh_credentials(aws_auth)
     _patch_coordinator_deps(monkeypatch, api, aws_auth)
     late = DeviceInfo(
         device_id="device-3", model='3', mqtt_route=MqttRoute("thing-3", "topic/3"),
-        name="Device C", online=True, scene_id=66080, device_type="humidifier",
+        name="Device C", online=True, scene_id=66079, device_type="humidifier",
     )
     holder: dict[str, VivosunCoordinator] = {}
     refused: list[_MqttStub] = []
+    refusing = [True]
     subscribe = _MqttStub.subscribe
     disconnect = _MqttStub.disconnect
 
     async def refuse_late_route(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
-        if any("thing-3" in topic for topic, _ in topics):
+        if refusing[0] and any("thing-3" in topic for topic, _ in topics):
             refused.append(self)
             raise MQTTConnectionError("refused")
         await subscribe(self, topics)
@@ -3139,6 +3140,8 @@ async def test_coordinator_rotation_finishes_handover_when_a_late_subscription_f
         # An inventory refresh exposing a device while the old session closes.
         if self is _MqttStub.instances[0]:
             holder["coordinator"]._devices.append(late)
+            api.devices.append(late)
+            api.gardens = _garden_inventory(added=True)
         await disconnect(self)
 
     monkeypatch.setattr(_MqttStub, "subscribe", refuse_late_route)
@@ -3159,6 +3162,15 @@ async def test_coordinator_rotation_finishes_handover_when_a_late_subscription_f
         assert refused == [new]
         assert "thing-3" not in {route.thing for route in coordinator._subscribed_routes}
         assert coordinator._mqtt_client is new
+        # No reply could reach it, so its shadow is not requested yet.
+        assert TOPIC_SHADOW_GET.format(thing="thing-3") not in {p[0] for p in new.published}
+
+        # The inventory pass that subscribes it again also reads its shadow.
+        refusing[0] = False
+        published = len(new.published)
+        await coordinator.async_refresh_inventory(force=True)
+        assert "thing-3" in {route.thing for route in coordinator._subscribed_routes}
+        assert TOPIC_SHADOW_GET.format(thing="thing-3") in {p[0] for p in new.published[published:]}
     finally:
         await coordinator.async_shutdown()
 

@@ -2636,9 +2636,15 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._schedule_support_capture_initialization()
 
         # A publish racing the swap could reach neither handler; a full read covers it.
-        for device, _route in self._routed_devices(self._devices):
+        for device, device_route in self._routed_devices(self._devices):
             if new_client is not self._mqtt_client or not new_client.is_connected:
                 return True
+            if device_route not in self._subscribed_routes:
+                # Its subscription failed, so no reply could arrive. Without a
+                # recorded request, the inventory pass that subscribes it again
+                # also reads its shadow.
+                self._last_shadow_refresh_request_at.pop(device.device_id, None)
+                continue
             try:
                 await self._async_request_shadow_refresh(device.device_id)
             except (MQTTError, TimeoutError):
