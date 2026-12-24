@@ -3870,6 +3870,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if not self.is_mqtt_connected:
             return
         for device, route in self._routed_devices(self._devices):
+            # No reply can arrive on a route the session has not subscribed.
+            if route not in self._subscribed_routes:
+                continue
             if (self._shadow_connection_state(device.device_id) is not False
                     and not self._manual_recovery_incomplete(device, route)
                     and not self._x42_accessory_recovery_incomplete(device.device_id)):

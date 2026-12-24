@@ -3164,6 +3164,10 @@ async def test_coordinator_rotation_finishes_handover_when_a_late_subscription_f
         assert coordinator._mqtt_client is new
         # No reply could reach it, so its shadow is not requested yet.
         assert TOPIC_SHADOW_GET.format(thing="thing-3") not in {p[0] for p in new.published}
+        # Not by the stale-state poll either, even once its shadow reads disconnected.
+        coordinator._shadow_states["device-3"] = {"connection": {"connected": False}}
+        await coordinator._async_refresh_stale_shadow_states()
+        assert TOPIC_SHADOW_GET.format(thing="thing-3") not in {p[0] for p in new.published}
 
         # The inventory pass that subscribes it again also reads its shadow.
         refusing[0] = False
