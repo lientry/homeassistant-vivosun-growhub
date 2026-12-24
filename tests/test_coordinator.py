@@ -3339,6 +3339,56 @@ async def test_coordinator_rotation_drops_replacement_copies_the_old_session_han
         await coordinator.async_shutdown()
 
 
+async def test_coordinator_rotation_drops_a_late_copy_however_long_after_the_swap(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    documents = "$aws/things/thing-1/shadow/update/documents"
+    older = b'{"current":{"version":5,"state":{"reported":{"connected":false}}}}'
+    newer = b'{"current":{"version":6,"state":{"reported":{"connected":true}}}}'
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    subscribe = _MqttStub.subscribe
+
+    async def overlap_on_old_session(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            await _MqttStub.instances[0].emit(documents, older)
+            await _MqttStub.instances[0].emit(documents, newer)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", overlap_on_old_session)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    handled: list[bytes] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        if topic == documents:
+            handled.append(payload)
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        # The transport bounds no delivery delay: the replacement's copies arrive
+        # long after the swap, in order, and are still dropped.
+        monkeypatch.setattr(loop, "time", lambda: now + 3600)
+        await _MqttStub.instances[1].emit(documents, older)
+        await _MqttStub.instances[1].emit(documents, newer)
+        monkeypatch.undo()
+
+        assert handled == [older, newer]
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_coordinator_rotation_keeps_publishes_from_before_the_replacement_subscribed(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,

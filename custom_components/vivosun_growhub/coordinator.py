@@ -122,9 +122,6 @@ _DeviceValue = TypeVar("_DeviceValue")
 _RECONNECT_BACKOFF_INITIAL = 1.0
 _RECONNECT_BACKOFF_MAX = 60.0
 _RECONNECT_HEALTH_CHECK_SECONDS = 2.0
-# How long after a rotation the replacement may still deliver its copy of a
-# publish the old session already handled.
-_OVERLAP_COPY_WINDOW_SECONDS = 30.0
 _POINT_LOG_WINDOW_SECONDS = 300
 _OUTPUT_MAX_AGE_SECONDS = 180
 _SHADOW_REFRESH_INTERVAL_SECONDS = 30.0
@@ -2543,21 +2540,19 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         # coming. From the request on it is recorded, as the broker may deliver
         # copies before it acknowledges the subscription; a record no copy matches
         # can only match an identical shadow publish, so recording early is harmless
-        # where recording late would let a stale copy through.
+        # where recording late would let a stale copy through. Records are kept for
+        # the replacement's whole session: the transport bounds neither when a copy
+        # arrives nor whether it does, and records stay few, as only the old
+        # session's shadow publishes during the brief overlap are recorded.
         overlap = _SessionOverlap()
         old_handled = overlap.handled
         # Copies the replacement got before the swap: none of these is still to come.
         received_early: set[tuple[str, bytes]] = set()
-        swapped_at: list[float] = []
         self._overlap = overlap
 
         async def receive_current_session(topic: str, payload: bytes, qos: int) -> None:
             """Ignore publishes from whichever session is not in charge."""
             if self._mqtt_client is new_client:
-                if old_handled and swapped_at and (
-                    asyncio.get_running_loop().time() - swapped_at[0] > _OVERLAP_COPY_WINDOW_SECONDS
-                ):
-                    old_handled.clear()  # A copy still missing by now is not coming.
                 if (topic, payload) in old_handled:
                     old_handled.discard((topic, payload))
                     return
@@ -2594,7 +2589,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 self._overlap = None
             if not swapped:
                 await self._close_mqtt_client(new_client)
-        swapped_at.append(asyncio.get_running_loop().time())
 
         # Describe what the replacement holds, not what the old session collected:
         # a stale route would stop a device that returns to it from subscribing.
