@@ -61,6 +61,7 @@ def _x42(hass: HomeAssistant, count: int = 1) -> tuple[VivosunCoordinator, _Mqtt
     coordinator, _, _ = _setup(hass, count=count, model="VSCTLX42")
     mqtt = _Mqtt()
     coordinator._mqtt_client = cast("object", mqtt)
+    coordinator._subscribed_routes.update(route for _, route in coordinator._routed_devices(coordinator._devices))
     return coordinator, mqtt
 
 
