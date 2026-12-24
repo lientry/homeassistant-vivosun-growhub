@@ -1460,13 +1460,26 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return
         key = (candidate.device_id, candidate.channel)
         async with self._manual_choice_lock:
+            if self._pending_manual_choices.get(token) is not candidate:
+                # Retired while waiting: saved by another copy, expired, or dropped
+                # by a route change or reconnect.
+                return
             if candidate.generation <= self._last_accepted_manual_generation.get(key, 0):
                 self._discard_manual_choice(token, device_id)
                 return
             # The choice stays pending until it is saved: an interrupted save (an
             # MQTT session closing mid-handler) leaves it for another copy of the
-            # acknowledgement to complete.
-            await preferences.async_remember(candidate.device_id, candidate.channel, candidate.selection)
+            # acknowledgement to complete. It was accepted in time, so the expiry is
+            # suspended while saving and re-armed only if the save does not finish.
+            candidate.timeout.cancel()
+            try:
+                await preferences.async_remember(candidate.device_id, candidate.channel, candidate.selection)
+            except BaseException:
+                if self._pending_manual_choices.get(token) is candidate:
+                    candidate.timeout = asyncio.get_running_loop().call_later(
+                        _FIELD_CONFIRMATION_TIMEOUT, self._discard_manual_choice, token, device_id,
+                    )
+                raise
             self._last_accepted_manual_generation[key] = candidate.generation
             self._discard_manual_choice(token, device_id)
 
