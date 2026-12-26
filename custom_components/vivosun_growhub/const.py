@@ -46,6 +46,8 @@ TOPIC_SHADOW_UPDATE_REJECTED = "$aws/things/{thing}/shadow/update/rejected"
 TOPIC_SHADOW_UPDATE_DOCUMENTS = "$aws/things/{thing}/shadow/update/documents"
 TOPIC_SHADOW_UPDATE_DELTA = "$aws/things/{thing}/shadow/update/delta"
 TOPIC_CHANNEL_APP = "{topic_prefix}/channel/app"
+TOPIC_CHANNEL_DEV = "{topic_prefix}/channel/dev"
+CHANNEL_MSG_FIRMWARE = 3
 
 SHADOW_KEY_LIGHT = "light"
 SHADOW_KEY_CIRCULATOR_FAN = "cFan"

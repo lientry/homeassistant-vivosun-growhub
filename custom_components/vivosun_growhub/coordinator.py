@@ -35,6 +35,7 @@ from .const import (
     MODE_MANUAL,
     SENSOR_UNAVAILABLE_SENTINEL,
     TOPIC_CHANNEL_APP,
+    TOPIC_CHANNEL_DEV,
     TOPIC_SHADOW_GET,
     TOPIC_SHADOW_GET_ACCEPTED,
     TOPIC_SHADOW_UPDATE,
@@ -62,7 +63,7 @@ from .garden_topology import GardenTopology, garden_membership
 from .gardens import GardenPlanRead
 from .h05 import H05Reports
 from .model_metadata import support_capture_model_metadata
-from .models import Firmware
+from .models import Firmware, FirmwareOffer
 from .mqtt_client import MQTTClient, MQTTConnectionError, MQTTError
 from .ports import A22_PORTS, E42AP_CONFIGURED_PORTS, build_manual_port_payload
 from .redaction import redact_identifier
@@ -74,10 +75,12 @@ from .shadow import (
     accepted_desired_light_level_timestamp,
     build_cfan_level_payload,
     build_dfan_level_payload,
+    build_firmware_install_payload,
     build_light_level_payload,
     clamp_light_level,
     extract_shadow_reported,
     parse_channel_sensor_payload,
+    parse_firmware_progress,
     parse_reported_fragment,
     parse_shadow_document,
     reported_light_level_timestamp,
@@ -351,6 +354,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._garden_inventory: GardenInventory | None = None
         self._garden_topology: GardenTopology | None = None
         self._firmware: dict[str, Firmware] = {}
+        self._firmware_progress: dict[str, int] = {}
         self._garden_reads: dict[int, GardenPlanRead] = {}
         self._garden_read_limit = asyncio.Semaphore(3)
         self._garden_read_tasks: dict[int, asyncio.Task[None]] = {}
@@ -672,6 +676,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._camera_devices.clear()
             self._shadow_states.clear()
             self._firmware.clear()
+            self._firmware_progress.clear()
             self._h05_reports.clear()
             self._heater_reports.clear()
             self._e42ap_reported.clear()
@@ -2162,6 +2167,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             fields.difference_update(key for key in tuple(fields) if key[0] == device_id)
         self._shadow_states.pop(device_id, None)
         self._firmware.pop(device_id, None)
+        self._firmware_progress.pop(device_id, None)
         self._h05_reports.pop(device_id, None)
         self._heater_reports.pop(device_id, None)
         _discard_device_entries(self._e42ap_reported, device_id)
@@ -2251,6 +2257,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         for device, route in self._routed_devices(self._devices):
             self._thing_to_device_id[route.thing] = device.device_id
             self._channel_topic_to_device_id[TOPIC_CHANNEL_APP.format(topic_prefix=route.channel_prefix)] = (
+                device.device_id
+            )
+            self._channel_topic_to_device_id[TOPIC_CHANNEL_DEV.format(topic_prefix=route.channel_prefix)] = (
                 device.device_id
             )
 
@@ -2576,6 +2585,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 self._merge_sensor_state(device_id, parse_channel_sensor_payload(payload))
                 self._set_shadow_connection_state(device_id, True)
                 updated = True
+            # Firmware update progress: {topic_prefix}/channel/dev
+            elif topic.endswith("/channel/dev"):
+                progress = parse_firmware_progress(payload)
+                if progress is not None:
+                    self._firmware_progress[device_id] = progress
+                    updated = True
         except ShadowParseError:
             self._logger.debug(
                 "Ignoring malformed MQTT payload for topic %s",
@@ -3104,10 +3119,36 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return None
         return self._firmware.get(device_id)
 
-    async def async_firmware_offer(self, device_id: str, installed: str) -> str | None:
+    async def async_firmware_offer(self, device_id: str, installed: str) -> FirmwareOffer | None:
         return await self._authenticated_read(
-            lambda tokens: self._api.get_firmware_version(tokens, device_id, installed)
+            lambda tokens: self._api.get_firmware_offer(tokens, device_id, installed)
         )
+
+    def firmware_progress(self, device_id: str) -> int | None:
+        """Last reported download percentage (0-100), or a negative device error code."""
+        return self._firmware_progress.get(device_id)
+
+    async def async_install_firmware(self, device_id: str, version: str, url: str) -> bool:
+        """Ask the device to flash `url`; return whether its progress reports can be received."""
+        device = self.get_device(device_id)
+        mqtt_client = self._mqtt_client
+        if device is None or device.mqtt_route is None or mqtt_client is None or not mqtt_client.is_connected:
+            raise MQTTConnectionError("Cannot install firmware while MQTT is disconnected")
+        prefix = device.mqtt_route.channel_prefix
+        progress = True
+        try:
+            await mqtt_client.subscribe([(TOPIC_CHANNEL_DEV.format(topic_prefix=prefix), 1)])
+        except (MQTTError, TimeoutError):
+            self._logger.warning("Firmware progress subscription unavailable; waiting for the version report")
+            progress = False
+        if not mqtt_client.is_connected:
+            raise MQTTConnectionError("Cannot install firmware while MQTT is disconnected")
+        self._firmware_progress.pop(device_id, None)
+        command = build_firmware_install_payload(version, url)
+        await mqtt_client.publish(
+            TOPIC_CHANNEL_APP.format(topic_prefix=prefix), json.dumps(command, separators=(",", ":")).encode(), qos=1,
+        )
+        return progress
 
     def _record_firmware(self, device: DeviceInfo, version: int, firmware: object) -> None:
         if not is_firmware_version(firmware):

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, TypedDict, cast
 from .const import (
     CFAN_LEVEL_MAP,
     CFAN_NATURAL_WIND_VALUE,
+    CHANNEL_MSG_FIRMWARE,
     DFAN_LEVEL_MAP,
     H09_MODE_AUTO,
     H09_MODE_MANUAL,
@@ -428,6 +429,24 @@ def parse_channel_publish(message: ReceivedPublish, *, topic_prefix: str) -> Cha
     if message.topic != expected_topic:
         return None
     return parse_channel_sensor_payload(message.payload)
+
+
+def build_firmware_install_payload(version: str, url: str) -> dict[str, object]:
+    """Build the channel/app command that makes a device download and flash the image at `url`."""
+    return {"msgId": 0, "msgType": CHANNEL_MSG_FIRMWARE, "data": {"ver": version, "url": url}}
+
+
+def parse_firmware_progress(payload: bytes) -> int | None:
+    """Return `prog` from a channel/dev firmware report: 0-100, or a negative device error code."""
+    try:
+        decoded = json.loads(payload)
+    except json.JSONDecodeError as err:
+        raise ShadowParseError("Firmware progress contains invalid JSON") from err
+    if not isinstance(decoded, dict) or decoded.get("msgType") != CHANNEL_MSG_FIRMWARE:
+        return None
+    data = decoded.get("data")
+    progress = data.get("prog") if isinstance(data, dict) else None
+    return progress if type(progress) is int else None
 
 
 def build_light_level_payload(level: int) -> dict[str, object]:

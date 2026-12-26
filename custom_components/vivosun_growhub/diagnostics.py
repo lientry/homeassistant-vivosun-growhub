@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit, urlunsplit
 
 from homeassistant.components.diagnostics import async_redact_data
 
@@ -136,9 +137,13 @@ async def async_get_config_entry_diagnostics(
     redacted_diagnostics = async_redact_data(diagnostics_payload, _DIAGNOSTICS_REDACT)
     sanitized_diagnostics = sanitize_mapping_for_debug(redacted_diagnostics)
     # Apply the opted-in evidence policy separately so device IDs survive export.
-    sanitized_diagnostics["support_capture"] = sanitize_mapping_for_capture(
+    support_capture = sanitize_mapping_for_capture(
         async_redact_data(coordinator.support_capture_snapshot(), _DIAGNOSTICS_REDACT)
     )
+    if config_entry.options.get(OPTION_SUPPORT_CAPTURE_ENABLED, False):
+        # Built after sanitizing, which masks every URL; only these fields are added.
+        support_capture["firmware_offers"] = _build_firmware_offers(coordinator)
+    sanitized_diagnostics["support_capture"] = support_capture
     return cast("dict[str, Any]", _json_safe_value(sanitized_diagnostics))
 
 
@@ -203,6 +208,33 @@ def _build_discovered_device_inventory(
             )
 
     return inventory
+
+
+def _build_firmware_offers(coordinator: VivosunCoordinator) -> list[dict[str, object]]:
+    """Return offered firmware downloads so testers can compare what an install would fetch."""
+    offers: list[dict[str, object]] = []
+    for device in coordinator.devices:
+        firmware = coordinator.firmware_for(device.device_id)
+        if firmware is None or firmware.latest is None:
+            continue
+        offers.append({
+            "device_id": device.device_id,
+            "model": device.model_token,
+            "installed_version": firmware.installed,
+            "latest_version": firmware.latest,
+            "url": _without_credentials(firmware.url),
+        })
+    return offers
+
+
+def _without_credentials(url: str | None) -> str | None:
+    """Keep scheme, host and path; drop user info, query and fragment, where signed links keep secrets."""
+    if url is None:
+        return None
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 def _build_camera_configuration(
