@@ -10,9 +10,10 @@ import pytest
 from homeassistant.components.update import UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
+from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed, mock_restore_cache
 
 from custom_components.vivosun_growhub.const import DOMAIN, OPTION_SUPPORT_CAPTURE_ENABLED
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
@@ -279,3 +280,43 @@ async def test_firmware_offers_in_support_capture_diagnostics(
         "url": "https://image.example:8443/fw/a.bin",
     }]
     assert not any(secret in json.dumps(result) for secret in ("Signature", "secret", "user:pass"))
+
+
+@pytest.mark.parametrize(("before", "state", "latest"), [
+    # Same installed version as before the restart: up to date from the first state, no unknown in between.
+    (("1.3.9", "1.3.9"), "off", "1.3.9"),
+    (("1.3.9", "1.4.9"), "on", "1.4.9"),
+    # The device was updated meanwhile: the old offer says nothing about the new version.
+    (("1.3.7", "1.3.9"), "unknown", None),
+])
+async def test_restart_shows_last_offer_until_the_lookup_ends(
+    hass: HomeAssistant, controller: VivosunCoordinator, before: tuple[str, str], state: str, latest: str | None,
+) -> None:
+    mock_restore_cache(hass, [State("update.e25_firmware", "off",
+                                    {"installed_version": before[0], "latest_version": before[1]})])
+    lookup = asyncio.Event()
+
+    async def delayed(*args: object, **kwargs: object) -> dict[str, str]:
+        await lookup.wait()
+        return {"version": "1.3.9", "url": IMAGE}
+
+    controller._api._request_json = AsyncMock(side_effect=delayed)
+    await report(controller, 1, "1.3.9", block=False)
+    entity, = hass.states.async_all("update")
+    assert entity.entity_id == "update.e25_firmware"
+    assert (entity.state, entity.attributes["latest_version"]) == (state, latest)
+    lookup.set()
+    await hass.async_block_till_done()
+    entity = hass.states.get("update.e25_firmware")
+    assert (entity.state, entity.attributes["latest_version"]) == ("off", "1.3.9")
+
+
+async def test_restart_keeps_last_offer_when_the_lookup_fails(
+    hass: HomeAssistant, controller: VivosunCoordinator,
+) -> None:
+    mock_restore_cache(hass, [State("update.e25_firmware", "off",
+                                    {"installed_version": "1.3.9", "latest_version": "1.3.9"})])
+    controller._api._request_json = AsyncMock(side_effect=VivosunConnectionError("offline"))
+    await report(controller, 1, "1.3.9")
+    entity, = hass.states.async_all("update")
+    assert (entity.state, entity.attributes["latest_version"]) == ("off", "1.3.9")

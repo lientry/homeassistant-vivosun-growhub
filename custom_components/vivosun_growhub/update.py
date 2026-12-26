@@ -9,6 +9,7 @@ from homeassistant.components.update import UpdateDeviceClass, UpdateEntity, Upd
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import DOMAIN
 from .entity_helpers import build_device_info
@@ -52,7 +53,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     discover()
 
 
-class VivosunFirmware(UpdateEntity):
+class VivosunFirmware(UpdateEntity, RestoreEntity):
     _attr_has_entity_name = True
     _attr_name = "Firmware"
     _attr_should_poll = False
@@ -68,6 +69,10 @@ class VivosunFirmware(UpdateEntity):
         self._target: Firmware | None = None
         self._task: asyncio.Task[None] | None = None
         self._changed = asyncio.Event()
+        # (installed, latest) from before the restart, shown until the first offer lookup of that version ends;
+        # otherwise every start logs an unknown -> up-to-date change.
+        self._restored: tuple[str, str] | None = None
+        self._checked: Firmware | None = None
 
     @property
     def installed_version(self) -> str | None:
@@ -75,7 +80,13 @@ class VivosunFirmware(UpdateEntity):
 
     @property
     def latest_version(self) -> str | None:
-        return self._target.latest if self._target else None
+        target = self._target
+        if target is None:
+            return None
+        restored = self._restored
+        if target.latest is None and target is not self._checked and restored and restored[0] == target.installed:
+            return restored[1]
+        return target.latest
 
     @property
     def update_percentage(self) -> int | None:
@@ -122,6 +133,10 @@ class VivosunFirmware(UpdateEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if (last := await self.async_get_last_state()) is not None:
+            installed, latest = last.attributes.get("installed_version"), last.attributes.get("latest_version")
+            if isinstance(installed, str) and isinstance(latest, str):
+                self._restored = (installed, latest)
         self.async_on_remove(self._cancel)
         self.async_on_remove(self._coordinator.async_add_listener(self._sync))
         self.async_on_remove(async_track_time_interval(self.hass, self._refresh, timedelta(days=1)))
@@ -159,6 +174,9 @@ class VivosunFirmware(UpdateEntity):
             if target.latest and self.version_is_newer(target.latest, target.installed):
                 return
             offer = None
+        else:
+            # A failed lookup keeps showing the version from before the restart, like a cached offer.
+            self._checked = target
         if asyncio.current_task() is not self._task or target is not self._coordinator.firmware_for(self._device_id):
             return
         if offer and self.version_is_newer(target.installed, offer.version):
