@@ -37,13 +37,13 @@ def parse_point_log(rows: list[object], *, now: int) -> dict[str, int | None]:
             timestamp_number = float(timestamp)  # type: ignore[arg-type]
         except (TypeError, ValueError, OverflowError):
             continue
-        if not math.isfinite(timestamp_number) or not 0 < timestamp_number <= now + 60:
+        if not math.isfinite(timestamp_number) or not max(1, now - 300) <= timestamp_number <= now:
             continue
         valid_rows.append((int(timestamp_number), row))
     values: dict[str, int | None] = dict.fromkeys(POINT_LOG_KEYS)
     if not valid_rows:
         return values
-    latest = max(valid_rows, key=lambda item: item[0])[1]
+    stamp, latest = max(valid_rows, key=lambda item: item[0])
     for key, (minimum, maximum) in _POINT_LOG_RANGES.items():
         raw = latest.get(key)
         if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
@@ -56,6 +56,7 @@ def parse_point_log(rows: list[object], *, now: int) -> dict[str, int | None]:
             continue
         if number.is_integer():
             values[key] = int(number)
+    values["sample_time"] = stamp
     return values
 
 

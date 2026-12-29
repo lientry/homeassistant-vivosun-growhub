@@ -845,6 +845,16 @@ def _parse_plan_state(plan: dict[str, object]) -> PlanState:
 
 
 
+def parse_data_log(document: dict[str, object], device_id: str, now: int) -> tuple[int, ChannelSensorState] | None:
+    stamp = document.get("timestamp")
+    values = document.get("param")
+    if (document.get("deviceId") != device_id or type(stamp) is not int or not now - 180 <= stamp <= now
+            or type(document.get("reportType")) is not int or document["reportType"] != 0
+            or not isinstance(values, dict)):
+        return None
+    return stamp, _parse_channel_sensor_object(values)
+
+
 def _parse_channel_sensor_object(payload: dict[str, object]) -> ChannelSensorState:
     sensors: ChannelSensorState = {}
     sensor_values = cast("dict[str, int | None]", sensors)

@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import aiohttp
 
+from .budget import RequestBudget
 from .const import (
     API_AWS_IDENTITY_PATH,
     API_BASE_URL,
@@ -46,7 +47,7 @@ from .const import (
 )
 from .devices import MODEL_A10, MODEL_THB1, OUTPUT_KEYS, THB1_GROUP, infer_device_type, model_from_client_id
 from .encryption import encrypt_request_body
-from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunResponseError
+from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunRateLimitError, VivosunResponseError
 from .gardens import GardenInventory, GardenPlans, parse_garden_inventory, parse_garden_plans
 from .models import (
     AuthTokens,
@@ -79,9 +80,12 @@ def is_firmware_version(value: object) -> TypeGuard[str]:
 class VivosunApiClient:
     """aiohttp-based REST API client for Vivosun cloud bootstrap calls."""
 
-    def __init__(self, session: aiohttp.ClientSession, *, base_url: str = API_BASE_URL) -> None:
+    def __init__(
+        self, session: aiohttp.ClientSession, *, base_url: str = API_BASE_URL, budget: RequestBudget | None = None
+    ) -> None:
         """Initialize API client with shared aiohttp session."""
         self._session = session
+        self._budget = budget or RequestBudget()
         self._base_url = base_url.rstrip("/")
         self._timeout = aiohttp.ClientTimeout(total=API_REQUEST_TIMEOUT_SECONDS)
         self._skipped_devices: list[dict[str, object]] = []
@@ -426,6 +430,11 @@ class VivosunApiClient:
             )
             return {"sample_time": sample[0], **readings}
         snapshot: dict[str, int | None] = {}
+        if "time" in latest:
+            stamp = self._optional_int(latest, "time", default=0)
+            if not start_time <= stamp <= end_time or stamp <= 0:
+                return {}
+            snapshot["sample_time"] = stamp
         if output_key is not None:
             level = self._optional_sensor_int(latest, output_key) if sample else None
             snapshot["output_time"] = sample[0] if sample else None
@@ -448,7 +457,8 @@ class VivosunApiClient:
             SENSOR_KEY_CORE_TEMP,
             SENSOR_KEY_RSSI,
         ):
-            snapshot[key] = self._optional_sensor_int(latest, key)
+            if key in latest:
+                snapshot[key] = self._optional_sensor_int(latest, key)
         return snapshot
 
     async def get_plan_stage_info(self, tokens: AuthTokens, stage_id: str) -> PlanStageInfo | None:
@@ -519,12 +529,25 @@ class VivosunApiClient:
             request_headers["Content-Type"] = "application/json"
             request_kwargs["data"] = body
 
-        try:
-            async with self._session.request(method, url, **request_kwargs) as response:
-                payload = await self._read_json_payload(response)
-                return self._parse_envelope(payload, status=response.status)
-        except (aiohttp.ClientError, TimeoutError) as err:
-            raise VivosunConnectionError(f"Vivosun API request failed for {path}") from err
+        with self._budget.request(login=path == API_LOGIN_PATH):
+            try:
+                async with self._session.request(method, url, allow_redirects=False, **request_kwargs) as response:
+                    if response.status == 429:
+                        raise VivosunRateLimitError(
+                            "Vivosun request rate exceeded", retry_header=response.headers.get("Retry-After")
+                        )
+                    payload = await self._read_json_payload(response)
+                    message = payload.get("message")
+                    if payload.get("success") is not True and isinstance(message, str) and any(
+                        marker in message.casefold()
+                        for marker in ("request rate too high", "too many requests", "rate limit exceeded")
+                    ):
+                        raise VivosunRateLimitError(
+                            "Vivosun request rate exceeded", retry_header=response.headers.get("Retry-After")
+                        )
+                    return self._parse_envelope(payload, status=response.status)
+            except (aiohttp.ClientError, TimeoutError) as err:
+                raise VivosunConnectionError(f"Vivosun API request failed for {path}") from err
 
     async def _read_json_payload(self, response: aiohttp.ClientResponse) -> Mapping[str, object]:
         """Read and validate JSON body as a mapping."""
@@ -549,8 +572,8 @@ class VivosunApiClient:
 
         if not success:
             if self._is_auth_failure(message):
-                raise VivosunAuthError(f"Authentication failed: {message}")
-            raise VivosunResponseError(f"Vivosun API error: {message}")
+                raise VivosunAuthError("Vivosun authentication failed")
+            raise VivosunResponseError("Vivosun API rejected request")
 
         data = self._expect_mapping(payload, "data")
         return data

@@ -25,6 +25,7 @@
       "camera_unreachable": "Home Assistant couldn't open the stream. Check the IP and camera power, or uncheck Test connection to save anyway.",
       "camera_test_unavailable": "Home Assistant Stream isn't available. Uncheck Test connection to save without testing.",
       "invalid_auth": "Invalid authentication",
+      "rate_limited": "Cloud requests are paused. Wait before trying again.",
       "cannot_connect": "Cannot connect",
       "unknown": "Unexpected error"
     }
@@ -35,11 +36,13 @@
         "title": "Integration options",
         "data": {
           "support_capture_enabled": "Enable support capture for diagnostics",
+          "rest_limit": "Maximum cloud requests per hour (15–30)",
           "spectrum_controllers": "Controllers with spectrum presets",
           "cfan_oscillation_controllers": "Controllers with fan oscillation",
           "remember_manual_settings": "Remember brightness and fan speed"
         },
         "data_description": {
+          "rest_limit": "Shared by all devices and gardens on this account. Lower limits can delay readings without live updates.",
           "spectrum_controllers": "Select controllers whose connected lights offer spectrum presets in the Vivosun app.",
           "cfan_oscillation_controllers": "Select controllers whose connected fans offer oscillation controls in the Vivosun app.",
           "remember_manual_settings": "Reuse brightness and fan speed when turning devices back on."

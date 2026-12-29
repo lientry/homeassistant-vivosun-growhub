@@ -263,7 +263,9 @@ def _patch_coordinator_deps(monkeypatch: MonkeyPatch, api: _ApiStub, aws_auth: _
     _MqttStub.connect_failures_remaining = 0
     _MqttStub.auth_failures_remaining = 0
     _MqttStub.instance_created_event = asyncio.Event()
-    monkeypatch.setattr("custom_components.vivosun_growhub.coordinator.VivosunApiClient", lambda _session: api)
+    monkeypatch.setattr(
+        "custom_components.vivosun_growhub.coordinator.VivosunApiClient", lambda _session, *, budget: api
+    )
     monkeypatch.setattr("custom_components.vivosun_growhub.coordinator.AwsAuthClient", lambda _session: aws_auth)
     monkeypatch.setattr("custom_components.vivosun_growhub.coordinator.MQTTClient", _MqttStub)
 
@@ -464,7 +466,7 @@ async def test_no_mqtt_stage_changes_are_refreshed_without_account_inventory(
     await _start_gardens(coordinator)
     try:
         api.plans[66080] = _seedling_garden_recipe(66080, active=True)
-        coordinator._garden_read_last_attempt[66080] = datetime.now(tz=UTC) - timedelta(minutes=2)
+        coordinator._garden_read_last_attempt[66080] = datetime.now(tz=UTC) - timedelta(minutes=15)
         before = api.calls.count("get_gardens")
         await coordinator._async_garden_tick(datetime.now(tz=UTC))
         await _wait_for_garden_stage(coordinator, 66080, "Seedling")
@@ -1679,7 +1681,7 @@ async def test_thing_replacement_uses_new_shadow_and_preserves_second_route(
         assert mqtt.published[-1][0] == "$aws/things/new-thing/shadow/get"
         await mqtt.emit("topic/1/channel/app", b'{"inTemp":9999}')
         await mqtt.emit("$aws/things/thing-1/shadow/get/accepted", b'{"state":{"reported":{"connected":1}}}')
-        assert coordinator._sensor_states["device-1"]["inTemp"] == 2100
+        assert "device-1" not in coordinator._sensor_states
         assert coordinator._shadow_connection_state("device-1") is False
         await mqtt.emit("new/topic/channel/app", b'{"inTemp":2300}')
         assert coordinator._sensor_states["device-1"]["inTemp"] == 2300
@@ -1723,7 +1725,7 @@ async def test_periodic_discovery_runs_without_coordinator_entities_and_cancels_
     assert received == [()]
     old_calls = api.calls.count("get_gardens")
     now = datetime.now(tz=UTC)
-    next_tick = now + timedelta(minutes=11)
+    next_tick = now + timedelta(minutes=31)
 
     class Clock(datetime):
         @classmethod
@@ -1744,7 +1746,7 @@ async def test_periodic_discovery_runs_without_coordinator_entities_and_cancels_
     finally:
         await coordinator.async_shutdown()
     calls_after_unload = api.calls.count("get_gardens")
-    async_fire_time_changed(hass, next_tick + timedelta(minutes=11), fire_all=True)
+    async_fire_time_changed(hass, next_tick + timedelta(minutes=31), fire_all=True)
     await hass.async_block_till_done()
     assert api.calls.count("get_gardens") == calls_after_unload
 
@@ -2439,7 +2441,7 @@ async def test_mqtt_updates_keep_rest_poll_scheduled(
     assert len(notifications) == 3
     prior_polls = api.calls.count("get_point_log")
     await coordinator.async_refresh()
-    assert api.calls.count("get_point_log") == prior_polls + 2
+    assert api.calls.count("get_point_log") == prior_polls + 1
 
     unsubscribe()
     await coordinator.async_shutdown()

@@ -681,11 +681,7 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
         if self._model == MODEL_THB1:
             device = self.coordinator.get_device(self._device_id)
             return device is not None and device.model_token == MODEL_THB1 and self.native_value is not None
-        description = self.entity_description
-        needs_sample = description.channel_key in S04_REPORTED_KEYS or description.quantity == "output_level"
-        if needs_sample and self.native_value is None:
-            return False
-        return is_entity_available(self.coordinator, self._device_id)
+        return is_entity_available(self.coordinator, self._device_id) and self.native_value is not None
 
     @property
     def device_info(self) -> DeviceInfo:

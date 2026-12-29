@@ -675,6 +675,7 @@ async def test_rest_and_mqtt_readings_keep_names_values_and_units(
         entity = entities[key]
         assert (entity.name, entity.native_value, entity.native_unit_of_measurement) == reading
     coordinator._sensor_states.clear()
+    coordinator._sample_times.clear()
     await coordinator._handle_mqtt_publish("synthetic/topic/channel/app", json.dumps(sample).encode(), 1)
     for key, reading in expected.items():
         entity = entities[key]
