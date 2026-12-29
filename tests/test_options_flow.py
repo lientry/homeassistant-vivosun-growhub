@@ -596,9 +596,13 @@ async def test_hourly_limit_applies_to_the_account(hass: HomeAssistant, enable_c
         form = await hass.config_entries.options.async_init(entry.entry_id)
         with pytest.raises(InvalidData):
             await hass.config_entries.options.async_configure(form["flow_id"], user_input={"rest_limit": 300})
-        await hass.config_entries.options.async_configure(form["flow_id"], user_input={"rest_limit": 20})
+        await hass.config_entries.options.async_configure(form["flow_id"], user_input={"rest_limit": 30})
         await hass.async_block_till_done()
-    assert entry.options["rest_limit"] == 20
+        assert entry.options["rest_limit"] == 30
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(form["flow_id"], user_input={})
+        await hass.async_block_till_done()
+    assert "rest_limit" not in entry.options
 
 
 async def test_options_flow_enables_support_capture_and_triggers_reload(

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
+
+from .reports import Path, ReportStamp, SparseReports
 
 STAGES = ("Standby", "Germination", "Rooting", "Seedling")
 POINT_LOG_KEYS = ("rTemp", "hTemp", "pTemp", "pHumi", "pVpd", "rssi")
@@ -24,6 +27,57 @@ _POINT_LOG_RANGES: dict[str, tuple[int, int]] = {
     "pVpd": (0, 2000),
     "rssi": (-150, 0),
 }
+
+
+_REPORT_RANGES = {
+    "heaterLv": (0, 100),
+    "wtpumpLv": (0, 100),
+    "pumpEn": (0, 1),
+    "pumpDailyRuns": (1, 4),
+}
+
+
+@dataclass
+class SeedReports(SparseReports):
+    stage: ReportStamp | None = None
+
+    def _merge(self, path: Path, value: object, meta: object, version: int | None, topic: str) -> None:
+        if not path and isinstance(value, dict) and "state" in value:
+            value = {"state": value["state"], **value}
+        if (path and (bounds := _REPORT_RANGES.get(path[-1]))
+                and (type(value) is not int or not bounds[0] <= value <= bounds[1])):
+            value = None
+        super()._merge(path, value, meta, version, topic)
+
+    def _before_stage(self, stamp: ReportStamp) -> bool:
+        if self.stage is None:
+            return False
+        if (self.stage.timestamp is not None and stamp.timestamp is not None
+                and stamp.timestamp != self.stage.timestamp):
+            return stamp.timestamp < self.stage.timestamp
+        if self.stage.version is not None:
+            return stamp.version is None or stamp.version < self.stage.version
+        return self.stage.timestamp is not None and stamp.timestamp is None and stamp.version is None
+
+    def accept(self, path: Path, value: object, stamp: ReportStamp) -> bool:
+        if path[:1] == ("curParams",):
+            return not self._before_stage(stamp)
+        if path != ("state",):
+            return True
+        previous = self.stamps.get(path)
+        if self.values.get(path) == value and (
+            stamp.timestamp is None or (previous and previous.timestamp == stamp.timestamp)
+        ):
+            return True
+        self.stage = stamp
+        for key in tuple(self.values):
+            prior = self.stamps[key]
+            unordered = stamp.version is None and prior.version is None and (
+                stamp.timestamp is None or prior.timestamp is None
+            )
+            if key[0] == "curParams" and (self._before_stage(prior) or unordered):
+                del self.values[key]
+        return True
 
 
 def parse_point_log(rows: list[object], *, now: int) -> dict[str, int | None]:

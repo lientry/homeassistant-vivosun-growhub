@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import deque
+from collections import Counter, deque
 from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from random import uniform
 from time import monotonic, time
 from typing import TYPE_CHECKING
 
-from .const import DEFAULT_REST_LIMIT, MIN_REST_LIMIT
+from .const import BASE_REST_LIMIT, MAX_REST_LIMIT, MIN_REST_LIMIT
 from .exceptions import VivosunApiError, VivosunAuthError, VivosunRateLimitError
 
 if TYPE_CHECKING:
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 _WINDOW = 3600
+_ACCOUNT_READS = 12
 
 
 def account_budget(hass: HomeAssistant, email: str) -> RequestBudget:
@@ -39,8 +40,9 @@ def _retry_seconds(header: str | None) -> float:
 
 class RequestBudget:
     def __init__(self) -> None:
-        self._requests: deque[float] = deque()
-        self.limit = DEFAULT_REST_LIMIT
+        self._requests: deque[tuple[float, str | None]] = deque()
+        self._strict_limit: int | None = None
+        self._demand: dict[str, int] = {}
         self._deadline = 0.0
         self._failures = 0
         self._probing = False
@@ -65,8 +67,28 @@ class RequestBudget:
         return True
 
     def configure(self, limit: object) -> None:
-        if type(limit) is int and MIN_REST_LIMIT <= limit <= DEFAULT_REST_LIMIT:
-            self.limit = limit
+        if limit is None or (type(limit) is int and MIN_REST_LIMIT <= limit <= MAX_REST_LIMIT):
+            self._strict_limit = limit
+
+    @property
+    def _hourly_demand(self) -> int:
+        spent = Counter(device for _, device in self._requests if device is not None)
+        return _ACCOUNT_READS + (spent | Counter(self._demand)).total()
+
+    @property
+    def limit(self) -> int:
+        return self._strict_limit or min(MAX_REST_LIMIT, max(BASE_REST_LIMIT, self._hourly_demand))
+
+    def set_fallback_demand(self, hourly_reads: dict[str, int]) -> None:
+        self._demand = hourly_reads
+
+    def poll_delay(self) -> float:
+        now = monotonic()
+        remaining = self._remaining(now)
+        if not self._requests or self._hourly_demand <= self.limit:
+            return 0
+        free = max(1, remaining - 4)
+        return max((stamp + _WINDOW - now) / (free + i) for i, (stamp, _) in enumerate(self._requests))
 
     @property
     def remaining(self) -> int:
@@ -74,29 +96,22 @@ class RequestBudget:
 
     def _remaining(self, now: float) -> int:
         cutoff = now - _WINDOW
-        while self._requests and self._requests[0] <= cutoff:
+        while self._requests and self._requests[0][0] <= cutoff:
             self._requests.popleft()
         return max(0, self.limit - len(self._requests))
-
-    def poll_delay(self) -> float:
-        now = monotonic()
-        remaining = self._remaining(now)
-        if not self._requests:
-            return 0
-        free = max(1, remaining - 6)
-        return max((stamp + _WINDOW - now) / (free + i) for i, stamp in enumerate(self._requests))
 
     @property
     def retry_after(self) -> float:
         now = monotonic()
         deadline = self._deadline
         if not self._remaining(now):
-            deadline = max(deadline, self._requests[-self.limit] + _WINDOW)
+            deadline = max(deadline, self._requests[-self.limit][0] + _WINDOW)
         return max(0.0, deadline - now)
 
     def snapshot(self) -> dict[str, float]:
         remaining = self.remaining
-        return {"used": len(self._requests), "remaining": remaining, "retry_after": self.retry_after}
+        return {"used": len(self._requests), "limit": self.limit, "remaining": remaining,
+                "retry_after": self.retry_after}
 
     def _defer(self, header: str | None) -> None:
         delay = _retry_seconds(header)
@@ -108,10 +123,10 @@ class RequestBudget:
         self._failures += 1
 
     @contextmanager
-    def request(self, *, login: bool) -> Iterator[None]:
+    def request(self, *, login: bool, point_device: str | None = None) -> Iterator[None]:
         if self._probing or self.retry_after > 0 or (self._setup and self._setup is not asyncio.current_task()):
             raise VivosunRateLimitError("Vivosun account request deferred")
-        self._requests.append(monotonic())
+        self._requests.append((monotonic(), point_device if point_device in self._demand else None))
         probe = self._failures > 0
         self._probing = probe
         failures = self._failures

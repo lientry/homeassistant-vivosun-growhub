@@ -529,7 +529,10 @@ class VivosunApiClient:
             request_headers["Content-Type"] = "application/json"
             request_kwargs["data"] = body
 
-        with self._budget.request(login=path == API_LOGIN_PATH):
+        device = json_body.get("deviceId") if path == API_POINT_LOG_PATH and json_body else None
+        with self._budget.request(
+            login=path == API_LOGIN_PATH, point_device=device if isinstance(device, str) else None,
+        ):
             try:
                 async with self._session.request(method, url, allow_redirects=False, **request_kwargs) as response:
                     if response.status == 429:

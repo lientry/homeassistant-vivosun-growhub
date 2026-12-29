@@ -89,12 +89,75 @@ async def test_account_limit_survives_new_clients(hass: object, monkeypatch: Mon
     replacement = VivosunApiClient(cast("aiohttp.ClientSession", session), budget=budget)
     with pytest.raises(VivosunRateLimitError):
         await replacement.login("user@example.com", "secret")
-    assert budget.snapshot() == {"used": 30, "remaining": 0, "retry_after": 3590}
+    assert budget.snapshot() == {"used": 30, "limit": 30, "remaining": 0, "retry_after": 3590}
     now += 3590
     assert budget.remaining == 1
     await replacement.get_devices(_valid_tokens())
     assert budget.retry_after == 10
     assert len(session.calls) == 31
+
+
+def test_fallback_demand_never_bypasses_strict_or_rolling_limits(monkeypatch: MonkeyPatch) -> None:
+    now = 0.0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = RequestBudget()
+    budget.configure(30)
+    budget.set_fallback_demand({"heater": 400})
+    for _ in range(30):
+        with budget.request(login=False, point_device="heater"):
+            pass
+    with pytest.raises(VivosunRateLimitError), budget.request(login=False, point_device="heater"):
+        pytest.fail("strict limit exceeded")
+    budget.configure(None)
+    assert budget.remaining == 210
+    for _ in range(210):
+        with budget.request(login=False, point_device="heater"):
+            pass
+    with pytest.raises(VivosunRateLimitError), budget.request(login=True):
+        pytest.fail("automatic ceiling exceeded")
+    budget.set_fallback_demand({})
+    now = 3599
+    assert budget.remaining == 0
+    now = 3600
+    assert budget.remaining == 30
+
+
+def test_recovering_mqtt_does_not_spend_another_devices_capacity(monkeypatch: MonkeyPatch) -> None:
+    now = 0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = RequestBudget()
+    for _ in range(6):
+        with budget.request(login=False):
+            pass
+    budget.set_fallback_demand({"heater": 40, "controller": 18})
+    for now in range(0, 7200, 30):
+        if now == 1800:
+            budget.set_fallback_demand({"heater": 40})
+        if now < 1800 and now % 210 == 0:
+            with budget.request(login=False, point_device="controller"):
+                pass
+        if now % 90 == 0:
+            with budget.request(login=False, point_device="heater"):
+                pass
+    assert budget.snapshot()["used"] == 40
+    assert budget.limit == 52
+
+
+def test_fresher_samples_do_not_spend_other_devices_capacity(monkeypatch: MonkeyPatch) -> None:
+    now = 0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = RequestBudget()
+    budget.set_fallback_demand({"heater": 90, "controller": 18})
+    for now in range(0, 3600, 10):
+        if now == 2400:
+            budget.set_fallback_demand({"heater": 40, "controller": 18})
+        if now % 210 == 0:
+            with budget.request(login=False, point_device="controller"):
+                pass
+        if now % (40 if now < 2400 else 90) == 0:
+            with budget.request(login=False, point_device="heater"):
+                pass
+    assert 0 < budget.remaining < 30
 
 
 @pytest.mark.parametrize("status", [429, 403, 200])

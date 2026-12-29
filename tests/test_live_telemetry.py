@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from custom_components.vivosun_growhub.entity_helpers import is_entity_available
 from custom_components.vivosun_growhub.gardens import Garden, GardenInventory, GardenMember
@@ -73,6 +75,60 @@ async def test_ten_fallback_devices_share_one_budget(hass: HomeAssistant, monkey
         await coordinator._refresh_point_log()
         assert len(polled) == 10
         assert coordinator.rest_budget["remaining"] == 0
+    finally:
+        await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize(("size", "strict", "age"), [
+    (2, None, 60), (2, None, 120), (10, None, 60), (20, None, 60), (10, 30, 60),
+])
+async def test_rest_rotation_across_hour_boundary(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch, size: int, strict: int | None, age: int,
+) -> None:
+    api = _GardenApiStub()
+    api.devices[0] = replace(api.devices[0], model="VSSBS40", device_type="vseed")
+    api.devices[1] = replace(api.devices[1], model="VSHTW72", device_type="heater")
+    api.devices.extend(
+        replace(api.devices[0], device_id=f"device-{n}", mqtt_route=MqttRoute(f"t{n}", f"p{n}"))
+        for n in range(3, size + 1)
+    )
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    coordinator._budget.configure(strict)
+    visits: dict[str, list[float]] = {device.device_id: [] for device in api.devices}
+    elapsed = 0.0
+    start = hass.loop.time()
+    base = datetime.now(UTC)
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: elapsed)
+
+    async def read(tokens: AuthTokens, device: DeviceInfo, **kwargs: int) -> dict[str, int | None]:
+        with coordinator._budget.request(login=False, point_device=device.device_id):
+            visits[device.device_id].append(elapsed)
+            stamp = kwargs["end_time"] - age
+            if device.device_id == "device-1":
+                return {"sample_time": stamp, "heat.lv": 75, "output_time": stamp}
+            return {"sample_time": stamp, "pTemp": 2300}
+
+    monkeypatch.setattr(api, "get_point_log", read)
+    await _start_gardens(coordinator)
+    try:
+        monkeypatch.setattr(coordinator, "async_refresh_inventory", AsyncMock())
+        with patch("custom_components.vivosun_growhub.coordinator.datetime", wraps=datetime) as clock:
+            while elapsed < 7200:
+                assert coordinator.update_interval is not None
+                elapsed += coordinator.update_interval.total_seconds() + 0.2
+                clock.now.return_value = base + timedelta(seconds=elapsed)
+                with patch.object(hass.loop, "time", return_value=start + elapsed):
+                    if size <= 10 and strict is None:
+                        before = coordinator._build_state_snapshot()["sensors"]
+                        assert before["device-1"]["heat.lv"] == 75
+                        for device_id, attempts in visits.items():
+                            if attempts and device_id != "device-1":
+                                assert before[device_id]["pTemp"] == 2300
+                    await coordinator._async_update_data()
+                    assert coordinator.rest_budget["used"] <= (strict or 240)
+        assert all(any(attempt > 3600 for attempt in attempts) for attempts in visits.values())
+        if size == 2 and age == 60:
+            assert 45 <= coordinator.rest_budget["used"] <= 60
     finally:
         await coordinator.async_shutdown()
 

@@ -8,6 +8,7 @@ import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, ClassVar, cast
+from unittest.mock import patch
 
 import pytest
 from homeassistant.components.climate.const import HVACAction, HVACMode
@@ -2413,7 +2414,6 @@ async def test_mqtt_updates_keep_rest_poll_scheduled(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """Repeated fan updates must not postpone the 90-second REST refresh."""
     api = _ApiStub()
     api.point_log = {"inTemp": 2150}
     aws_auth = _AwsAuthStub()
@@ -2441,6 +2441,9 @@ async def test_mqtt_updates_keep_rest_poll_scheduled(
     assert len(notifications) == 3
     prior_polls = api.calls.count("get_point_log")
     await coordinator.async_refresh()
+    assert api.calls.count("get_point_log") == prior_polls
+    with patch.object(hass.loop, "time", return_value=hass.loop.time() + 211):
+        await coordinator.async_refresh()
     assert api.calls.count("get_point_log") == prior_polls + 1
 
     unsubscribe()

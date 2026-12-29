@@ -18,8 +18,8 @@ from .const import (
     CONF_EMAIL,
     CONF_HAS_CAMERA,
     CONF_PASSWORD,
-    DEFAULT_REST_LIMIT,
     DOMAIN,
+    MAX_REST_LIMIT,
     MIN_REST_LIMIT,
     OPTION_CFAN_OSCILLATION_CONTROLLERS,
     OPTION_REMEMBER_MANUAL_SETTINGS,
@@ -194,7 +194,7 @@ class VivosunGrowhubOptionsFlow(config_entries.OptionsFlowWithReload):  # type: 
                 errors["base"] = "invalid_manual_setting"
             if not errors:
                 normalized_input = {**entry.options, **normalized_input}
-                if normalized_input.get(OPTION_REST_LIMIT) == DEFAULT_REST_LIMIT:
+                if OPTION_REST_LIMIT not in user_input:
                     normalized_input.pop(OPTION_REST_LIMIT, None)
                 if OPTION_SUPPORT_CAPTURE_ENABLED not in user_input or not user_input[OPTION_SUPPORT_CAPTURE_ENABLED]:
                     normalized_input.pop(OPTION_SUPPORT_CAPTURE_ENABLED, None)
@@ -217,8 +217,10 @@ class VivosunGrowhubOptionsFlow(config_entries.OptionsFlowWithReload):  # type: 
                 return self._finish_options(normalized_input)
 
         schema_fields: dict[vol.Marker, object] = {
-            vol.Optional(OPTION_REST_LIMIT, default=entry.options.get(OPTION_REST_LIMIT, DEFAULT_REST_LIMIT)):
-                vol.All(vol.Coerce(int), vol.Range(min=MIN_REST_LIMIT, max=DEFAULT_REST_LIMIT)),
+            vol.Optional(
+                OPTION_REST_LIMIT,
+                description={"suggested_value": entry.options.get(OPTION_REST_LIMIT)},
+            ): vol.All(vol.Coerce(int), vol.Range(min=MIN_REST_LIMIT, max=MAX_REST_LIMIT)),
             vol.Optional(
                 OPTION_SUPPORT_CAPTURE_ENABLED,
                 default=bool(entry.options.get(OPTION_SUPPORT_CAPTURE_ENABLED, False)),

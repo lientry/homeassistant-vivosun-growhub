@@ -32,6 +32,9 @@ from .const import (
     SHADOW_ROOT_STATE,
     TOPIC_CHANNEL_APP,
 )
+from .ports import PHYSICAL_PORTS
+from .reports import SparseReports
+from .vseed import SeedReports
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -259,6 +262,114 @@ class ShadowV1State(TypedDict, total=False):
     plan: PlanState
     ports: dict[str, dict[str, object]]
     reported_supported: dict[str, object]
+
+
+_READOUT_FIELDS = {
+    "light": ("spectrum", "in_plan"),
+    "cFan": ("oscillating",),
+    "dFan": ("auto",),
+}
+_RAW_SETTINGS = frozenset({"plan", "cure", "ctlGlass", "ctlLight", "ctlLock"})
+_WIRE_KEYS = {
+    "manual_level": "manu.lv", "in_plan": "inPlan", "oscillating": "osc",
+    "water_warning": "waterWarn", "target_vpd": "auto.tVpd", "vpd": "auto.vpdSwit",
+    "min_target_temp": "tMin", "wind_level": "wdLv",
+}
+
+
+def _source_path(channel: str, key: str, raw: dict[str, object]) -> str:
+    if key == "level":
+        return "lv" if type(raw.get("lv")) is int else "manu.lv"
+    if key == "spectrum":
+        return "spec" if type(raw.get("spec")) is int else "manu.spec"
+    if key == "target_temp":
+        return "tTemp" if channel == "aircd" else "targetTemp"
+    if key == "target_humidity":
+        if channel == "aircd":
+            return "tHumi"
+        nested = _mapping(raw.get("auto"))
+        if channel == "hmdf" and ("tHumi" not in nested or _humidity_target(raw) is not None):
+            return "targetHumi"
+        return "auto.tHumi"
+    if key == "on" and channel == "dhmdf":
+        return "pause"
+    return _WIRE_KEYS.get(key, key)
+
+
+def _mapping(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
+
+
+@dataclass(slots=True)
+class ShadowReports:
+    raw: SparseReports = field(default_factory=SparseReports)
+    seed: SeedReports = field(default_factory=SeedReports)
+    ports: SparseReports = field(default_factory=SparseReports)
+    channels: dict[str, SparseReports] = field(default_factory=dict)
+
+    def invalidate(self, channel: str, version: int | None) -> None:
+        self.channels.setdefault(channel, SparseReports()).invalidate(version)
+
+    def reconcile(
+        self, target: dict[str, object], parsed: ShadowV1State, reported: dict[str, object] | None,
+        body: object, topic: str, *, ordered_control: str | None, ordered_ports: bool, ordered_connection: bool,
+    ) -> object:
+        version = _mapping(body).get("version")
+        version = version if type(version) is int and version >= 0 else None
+        metadata = _mapping(_mapping(body).get("metadata"))
+        meta = _mapping(metadata.get("reported"))
+        changes = cast("dict[str, object]", parsed)
+        supported = parsed.get("reported_supported", {})
+        settings = {key: supported.pop(key) for key in _RAW_SETTINGS.intersection(supported)}
+        raw = _mapping(target.setdefault("reported_supported", {}))
+        plan = None
+        if settings:
+            changes.pop("plan", None)
+            if reported is not None:
+                merged = self.raw.apply(settings, meta, version, topic)
+                for key in settings:
+                    raw.pop(key, None)
+                raw.update(merged)
+                if "plan" in settings:
+                    plan = merged.get("plan")
+                    target["plan"] = _parse_plan_state(_mapping(plan))
+        if "seed" in supported:
+            seed = supported.pop("seed")
+            if reported is not None:
+                raw["seed"] = self.seed.apply(seed, meta.get("seed"), version, topic)
+        if not ordered_ports and reported is not None:
+            ports = {key: reported[key] for key in PHYSICAL_PORTS.intersection(reported)}
+            if ports:
+                changes.pop("ports", None)
+                target["ports"] = self.ports.apply(ports, meta, version, topic)
+        for channel in ("connection", "aircd", "dhmdf", "hmdf", "heat", *_READOUT_FIELDS):
+            if channel == ordered_control or (channel == "connection" and ordered_connection):
+                continue
+            fields = _mapping(changes.get(channel))
+            selected = _READOUT_FIELDS.get(channel, tuple(fields))
+            patch = {key: fields.pop(key) for key in selected if key in fields}
+            if reported is None:
+                if channel not in self.channels and channel != "connection":
+                    fields.update(patch)
+                continue
+            if not patch:
+                continue
+            stamps = {}
+            for key in patch:
+                path = _source_path(channel, key, _mapping(reported.get(channel)))
+                leaf: object = meta if channel == "connection" else meta.get(channel)
+                for part in path.split("."):
+                    leaf = _mapping(leaf).get(part)
+                stamps[key] = leaf
+            reports = self.channels.setdefault(channel, SparseReports())
+            values = reports.apply(patch, stamps, version, topic)
+            if not reports.updated:
+                continue
+            previous = _mapping(target.setdefault(channel, {}))
+            for key in patch:
+                previous.pop(key, None)
+            previous.update(values)
+        return plan
 
 
 class ChannelSensorState(TypedDict, total=False):
@@ -711,6 +822,10 @@ def _parse_cycle(channel: dict[str, object]) -> CycleState | None:
     })
 
 
+def _humidity_target(hmdf: dict[str, object]) -> int | None:
+    return _normalize_sentinel_int(_as_int(hmdf.get("targetHumi")))
+
+
 def _parse_hmdf_state(hmdf: dict[str, object]) -> HumidifierState:
     manu = _as_dict(hmdf.get(SHADOW_KEY_MANU))
     manual_level = _as_int(manu.get(SHADOW_KEY_LEVEL)) if manu is not None else None
@@ -733,7 +848,7 @@ def _parse_hmdf_state(hmdf: dict[str, object]) -> HumidifierState:
         result["water_warning"] = _as_bool(hmdf["waterWarn"])
 
     if "targetHumi" in hmdf:
-        result["target_humidity"] = _normalize_sentinel_int(_as_int(hmdf["targetHumi"]))
+        result["target_humidity"] = _humidity_target(hmdf)
     auto = _as_dict(hmdf.get(SHADOW_KEY_AUTO))
     if "auto" in hmdf and (auto is None or "vpdSwit" in auto):
         result["vpd"] = _as_int(auto.get("vpdSwit")) if auto is not None else None
