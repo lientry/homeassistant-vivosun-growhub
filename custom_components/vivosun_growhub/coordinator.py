@@ -121,6 +121,7 @@ if TYPE_CHECKING:
     from .gardens import GardenInventory
     from .manual_preferences import ManualPreferences, ManualSelection
     from .models import AuthTokens, AwsIdentity, CaptureDevice, DeviceInfo, MqttRoute
+    from .token_store import TokenStore
     from .x42 import Accessory, Path
 
 _LOGGER = logging.getLogger(__name__)
@@ -323,6 +324,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         email: str,
         password: str,
         rest_limit: int | None = None,
+        token_store: TokenStore | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         """Initialize coordinator dependencies and lifecycle state."""
@@ -345,6 +347,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._aws_auth = AwsAuthClient(session)
         self._email = email
         self._password = password
+        self._token_store = token_store
 
         self._tokens: AuthTokens | None = None
         self._renewal_required = False
@@ -1836,12 +1839,20 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 return d
         raise VivosunResponseError(f"Device {device_id} not found")
 
+    async def _login(self) -> AuthTokens:
+        """Log in with the account password and keep the tokens for the next start."""
+        tokens = await self._api.login(self._email, self._password)
+        if self._token_store:
+            await self._token_store.async_save(tokens)
+        return tokens
+
     async def _bootstrap_chain(self) -> None:
         """Run strict API -> AWS -> MQTT bootstrap order."""
         self._logger.info("Starting Vivosun coordinator bootstrap")
-        self._tokens = await self._api.login(self._email, self._password)
+        saved = await self._token_store.async_load() if self._token_store else None
+        self._tokens = saved or await self._login()
         self._renewal_required = False
-        all_devices = await self._api.get_devices(self._tokens)
+        all_devices = await self._authenticated_read(self._api.get_devices)
         self._all_devices = list(all_devices)
         self._capture_devices = list({device.client_id: device for device in self._api.capture_devices}.values())
         self._validate_runtime_routes(all_devices)
@@ -1850,7 +1861,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if self._mqtt_primary() is None:
             self._logger.info("No entity-capable MQTT devices; retaining discovery diagnostics without MQTT setup")
             return
-        self._aws_identity = await self._api.get_aws_identity(self._tokens)
+        self._aws_identity = await self._authenticated_read(self._api.get_aws_identity)
         self._aws_credentials = await self._aws_auth.get_credentials_for_identity(self._aws_identity)
         await self._connect_mqtt()
 
@@ -3929,7 +3940,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         tokens = self._tokens
         aws_identity = self._aws_identity
         if tokens is None:
-            tokens = await self._api.login(self._email, self._password)
+            tokens = await self._login()
             self._tokens = tokens
         if self._mqtt_primary() is None or self._shutdown_event.is_set():
             return
@@ -3947,7 +3958,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 raise VivosunAuthError("Coordinator is shutting down")
             if self._tokens is expired or self._tokens is None:
                 self._renewal_required = True
-                tokens = await self._api.login(self._email, self._password)
+                tokens = await self._login()
                 if self._shutdown_event.is_set():
                     raise VivosunAuthError("Coordinator is shutting down")
                 self._tokens = tokens
