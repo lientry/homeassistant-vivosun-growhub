@@ -32,6 +32,11 @@ async def test_second_start_skips_login(hass: HomeAssistant, monkeypatch: pytest
     await _start(hass, monkeypatch, second)
     assert first.calls[:2] == ["login", "get_devices"]
     assert "login" not in second.calls
+    saved = await TokenStore(hass, "entry", EMAIL)._store.async_load()
+    assert saved is not None
+    assert saved["access_token"] == first.tokens.access_token
+    assert "secret" not in repr(saved)
+    assert EMAIL not in repr(saved)
     assert second.calls[0] == "get_devices"
 
 
@@ -76,7 +81,6 @@ async def test_other_account_damage_and_removal(hass: HomeAssistant) -> None:
     await store.async_save(tokens)
     assert await TokenStore(hass, "entry", " User@Example.com ").async_load() == tokens
     assert await TokenStore(hass, "entry", "other@example.com").async_load() is None
-    assert "secret" not in repr(await store._store.async_load())
     await store._store.async_save({"account": store._account, "access_token": ""})
     assert await store.async_load() is None
     await store.async_save(tokens)
