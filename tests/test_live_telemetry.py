@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
     from pytest import MonkeyPatch
 
+    from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
     from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo
 
 _VALUES = {"inTemp": 1961, "inHumi": 6004, "inVpd": 91, "outTemp": 1816, "outHumi": 6334,
@@ -471,6 +472,19 @@ _ACCESSORIES = [
 ]
 
 
+async def _polled(coordinator: VivosunCoordinator, api: _GardenApiStub, device_id: str) -> bool:
+    polled: set[str] = set()
+    read = api.get_point_log
+
+    async def record(tokens: object, device: DeviceInfo, **window: int) -> object:
+        polled.add(device.device_id)
+        return await read(tokens, device, **window)
+
+    with patch.object(api, "get_point_log", record):
+        await coordinator._refresh_point_log()
+    return device_id in polled
+
+
 @pytest.mark.parametrize(("model", "kind", "extra", "output"), _ACCESSORIES)
 @pytest.mark.parametrize("primary", [True, False])
 async def test_accessory_live_readings_replace_polling(
@@ -490,11 +504,11 @@ async def test_accessory_live_readings_replace_polling(
         assert coordinator._route_topic_to_device(topic) == device_id
         stamp = int(datetime.now(UTC).timestamp()) - 10
         frame = {"pTemp": 2091, "pHumi": 5443, "pVpd": 112, **extra}
-        assert not coordinator._live_complete(device)
+        assert await _polled(coordinator, api, device_id)
         await mqtt.emit(topic, _frame(stamp, frame, device_id))
         values = coordinator.data["sensors"][device_id]
         assert (values["pTemp"], values["pHumi"], values["pVpd"]) == (2091, 5443, 112)
-        assert coordinator._live_complete(device)
+        assert not await _polled(coordinator, api, device_id)
         if output is not None:
             assert values[output] == 40
             channel = output.split(".")[0]
@@ -503,14 +517,14 @@ async def test_accessory_live_readings_replace_polling(
             for offset, level in enumerate((101, True, "5", None), start=1):
                 await mqtt.emit(topic, _frame(stamp + offset, {channel: {"lv": level}}, device_id))
                 assert coordinator.data["sensors"][device_id][output] is None
-            assert not coordinator._live_complete(device)
+            assert await _polled(coordinator, api, device_id)
             await mqtt.emit(topic, _frame(stamp + 5, {channel: {"lv": 0}}, device_id))
             assert coordinator.data["sensors"][device_id][output] == 0
         with patch("custom_components.vivosun_growhub.coordinator.datetime") as clock:
             clock.now.return_value = datetime.fromtimestamp(stamp + 186, UTC)
-            assert not coordinator._live_complete(device)
             if output is not None:
                 assert output not in coordinator._build_state_snapshot()["sensors"][device_id]
+            assert await _polled(coordinator, api, device_id)
     finally:
         await coordinator.async_shutdown()
 
@@ -525,6 +539,6 @@ async def test_accessory_without_a_probe_keeps_polling(hass: HomeAssistant, monk
         unplugged = {"pTemp": -6666, "pHumi": -6666, "pVpd": -6666}
         await _MqttStub.instances[0].emit("topic/1/data-log/status", _frame(stamp, unplugged))
         assert coordinator.data["sensors"]["device-1"]["pTemp"] is None
-        assert not coordinator._live_complete(api.devices[1])
+        assert await _polled(coordinator, api, "device-1")
     finally:
         await coordinator.async_shutdown()
