@@ -278,10 +278,11 @@ _WIRE_KEYS = {
 
 
 def _source_path(channel: str, key: str, raw: dict[str, object]) -> str:
-    if key == "level":
-        return "lv" if type(raw.get("lv")) is int else "manu.lv"
-    if key == "spectrum":
-        return "spec" if type(raw.get("spec")) is int else "manu.spec"
+    if key in ("level", "spectrum"):
+        leaf = "lv" if key == "level" else "spec"
+        if _as_int(raw.get(leaf)) is None and leaf in _mapping(raw.get("manu")):
+            return f"manu.{leaf}"
+        return leaf
     if key == "target_temp":
         return "tTemp" if channel == "aircd" else "targetTemp"
     if key == "target_humidity":

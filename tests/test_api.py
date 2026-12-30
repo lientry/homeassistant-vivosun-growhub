@@ -97,6 +97,17 @@ async def test_account_limit_survives_new_clients(hass: object, monkeypatch: Mon
     assert len(session.calls) == 31
 
 
+def test_usage_cannot_increase_automatic_limit() -> None:
+    budget = RequestBudget()
+    budget.set_fallback_demand({"controller": 18})
+    for _ in range(30):
+        with budget.request(login=False, point_device="controller"):
+            pass
+    with pytest.raises(VivosunRateLimitError), budget.request(login=False, point_device="controller"):
+        pytest.fail("point reads raised their own limit")
+    assert budget.limit == 30
+
+
 def test_fallback_demand_never_bypasses_strict_or_rolling_limits(monkeypatch: MonkeyPatch) -> None:
     now = 0.0
     monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)

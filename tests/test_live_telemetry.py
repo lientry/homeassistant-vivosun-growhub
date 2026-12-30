@@ -68,6 +68,8 @@ async def test_ten_fallback_devices_share_one_budget(hass: HomeAssistant, monkey
             await coordinator._async_garden_tick(datetime.now(UTC))
             await asyncio.gather(*coordinator._garden_read_tasks.values())
         assert all(api.calls.count(f"get_garden_plans:{100 + i}") == 1 for i in range(6))
+        await coordinator.async_refresh_inventory(force=True)
+        assert all(api.calls.count(f"get_garden_plans:{100 + i}") == 2 for i in range(6))
         coordinator._budget.configure(15)
         for _ in range(5):
             with coordinator._budget.request(login=False):
@@ -80,7 +82,7 @@ async def test_ten_fallback_devices_share_one_budget(hass: HomeAssistant, monkey
 
 
 @pytest.mark.parametrize(("size", "strict", "age"), [
-    (2, None, 60), (2, None, 120), (10, None, 60), (20, None, 60), (10, 30, 60),
+    (2, None, 60), (2, None, 120), (2, None, 170), (10, None, 60), (20, None, 60), (10, 30, 60),
 ])
 async def test_rest_rotation_across_hour_boundary(
     hass: HomeAssistant, monkeypatch: MonkeyPatch, size: int, strict: int | None, age: int,
@@ -106,7 +108,7 @@ async def test_rest_rotation_across_hour_boundary(
             stamp = kwargs["end_time"] - age
             if device.device_id == "device-1":
                 return {"sample_time": stamp, "heat.lv": 75, "output_time": stamp}
-            return {"sample_time": stamp, "pTemp": 2300}
+            return {"sample_time": kwargs["end_time"] - min(age, 120), "pTemp": 2300}
 
     monkeypatch.setattr(api, "get_point_log", read)
     await _start_gardens(coordinator)
@@ -120,7 +122,8 @@ async def test_rest_rotation_across_hour_boundary(
                 with patch.object(hass.loop, "time", return_value=start + elapsed):
                     if size <= 10 and strict is None:
                         before = coordinator._build_state_snapshot()["sensors"]
-                        assert before["device-1"]["heat.lv"] == 75
+                        if age <= 120:
+                            assert before["device-1"]["heat.lv"] == 75
                         for device_id, attempts in visits.items():
                             if attempts and device_id != "device-1":
                                 assert before[device_id]["pTemp"] == 2300
@@ -129,6 +132,9 @@ async def test_rest_rotation_across_hour_boundary(
         assert all(any(attempt > 3600 for attempt in attempts) for attempts in visits.values())
         if size == 2 and age == 60:
             assert 45 <= coordinator.rest_budget["used"] <= 60
+        if age == 170:
+            assert len(visits["device-1"]) <= 181
+            assert len(visits["device-2"]) >= 40
     finally:
         await coordinator.async_shutdown()
 
@@ -195,7 +201,10 @@ async def test_live_status_and_fallback(hass: HomeAssistant, monkeypatch: Monkey
         await coordinator._connect_mqtt()
         mqtt = _MqttStub.instances[-1]
         assert (topic, 1) in mqtt.subscribed_topics
-        api.devices[1] = replace(api.devices[1], mqtt_route=MqttRoute("thing-1", "moved"))
+        original = api.devices.pop(1)
+        await coordinator.async_refresh_inventory(force=True)
+        assert original not in coordinator._all_devices
+        api.devices.append(replace(original, mqtt_route=MqttRoute("thing-1", "moved")))
         await coordinator.async_refresh_inventory(force=True)
         assert ("moved/data-log/status", 1) in mqtt.subscribed_topics
         assert coordinator._route_topic_to_device(topic) is None

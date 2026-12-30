@@ -52,6 +52,20 @@ async def test_higher_version_can_clear_in_same_metadata_second(hass: HomeAssist
     assert c.data["shadows"]["light-0"]["aircd"].get("target_temp") is None
 
 
+@pytest.mark.parametrize(("model", "channel", "key", "field"), [
+    ("VSHUMH09", "hmdf", "lv", "level"), ("VSCTLE42A", "light", "spec", "spectrum"),
+])
+async def test_explicit_clear_uses_root_timestamp(
+    hass: HomeAssistant, model: str, channel: str, key: str, field: str,
+) -> None:
+    c = _device(hass, model)
+    await _report(c, 4, {channel: {key: 50}}, meta={channel: {key: {"timestamp": 100}}})
+    await _report(c, 5, {channel: {key: None}}, meta={channel: {key: {"timestamp": 90}}})
+    assert c.data["shadows"]["light-0"][channel][field] == 50
+    await _report(c, 6, {channel: {key: None}}, meta={channel: {key: {"timestamp": 110}}})
+    assert c.data["shadows"]["light-0"][channel].get(field) is None
+
+
 async def test_humidity_uses_selected_alias_timestamp(hass: HomeAssistant) -> None:
     c = _device(hass, "VSHUMH09")
     await _report(c, 4, {"hmdf": {"targetHumi": 5500}}, meta={"hmdf": {"targetHumi": {"timestamp": 100}}})
@@ -112,6 +126,16 @@ async def test_reselected_terminal_cannot_restore_previous_spectrum(hass: HomeAs
     await _report(c, 10, {"light": {"spec": 20}})
     assert "spectrum" not in c.data["shadows"]["light-0"]["light"]
     await _report(c, 11, {"light": {"spec": 100}})
+    assert c.data["shadows"]["light-0"]["light"]["spectrum"] == 100
+
+
+async def test_reselection_accepts_same_version_snapshot(hass: HomeAssistant) -> None:
+    c = _device(hass, "VSCTL002")
+    await _report(c, 9, {"ctrlTyp": 2, "light": {"spec": 50}})
+    await _report(c, 10, {"ctrlTyp": 4})
+    await _report(c, 11, {"light": {"spec": 100}})
+    await _report(c, 11, {"ctrlTyp": 2})
+    await _report(c, 11, {"light": {"spec": 100}}, kind="get/accepted")
     assert c.data["shadows"]["light-0"]["light"]["spectrum"] == 100
 
 

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import Counter, deque
+from collections import defaultdict, deque
 from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
+from math import ceil
 from random import uniform
 from time import monotonic, time
 from typing import TYPE_CHECKING
@@ -40,7 +41,7 @@ def _retry_seconds(header: str | None) -> float:
 
 class RequestBudget:
     def __init__(self) -> None:
-        self._requests: deque[tuple[float, str | None]] = deque()
+        self._requests: deque[tuple[float, str | None, int]] = deque()
         self._strict_limit: int | None = None
         self._demand: dict[str, int] = {}
         self._deadline = 0.0
@@ -72,8 +73,15 @@ class RequestBudget:
 
     @property
     def _hourly_demand(self) -> int:
-        spent = Counter(device for _, device in self._requests if device is not None)
-        return _ACCOUNT_READS + (spent | Counter(self._demand)).total()
+        excess: dict[str, float] = defaultdict(float)
+        peak: dict[str, int] = {}
+        for _, device, rate in self._requests:
+            if device is not None and rate > (current := self._demand.get(device, 0)):
+                excess[device] += (rate - current) / rate
+                peak[device] = max(peak.get(device, 0), rate)
+        retired = sum(min(ceil(extra), peak[device] - self._demand.get(device, 0))
+                      for device, extra in excess.items())
+        return _ACCOUNT_READS + sum(self._demand.values()) + retired
 
     @property
     def limit(self) -> int:
@@ -88,7 +96,7 @@ class RequestBudget:
         if not self._requests or self._hourly_demand <= self.limit:
             return 0
         free = max(1, remaining - 4)
-        return max((stamp + _WINDOW - now) / (free + i) for i, (stamp, _) in enumerate(self._requests))
+        return max((stamp + _WINDOW - now) / (free + i) for i, (stamp, _, _) in enumerate(self._requests))
 
     @property
     def remaining(self) -> int:
@@ -126,7 +134,8 @@ class RequestBudget:
     def request(self, *, login: bool, point_device: str | None = None) -> Iterator[None]:
         if self._probing or self.retry_after > 0 or (self._setup and self._setup is not asyncio.current_task()):
             raise VivosunRateLimitError("Vivosun account request deferred")
-        self._requests.append((monotonic(), point_device if point_device in self._demand else None))
+        rate = self._demand.get(point_device, 0) if point_device is not None else 0
+        self._requests.append((monotonic(), point_device, rate))
         probe = self._failures > 0
         self._probing = probe
         failures = self._failures

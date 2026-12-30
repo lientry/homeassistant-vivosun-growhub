@@ -194,7 +194,7 @@ class VivosunGrowhubOptionsFlow(config_entries.OptionsFlowWithReload):  # type: 
                 errors["base"] = "invalid_manual_setting"
             if not errors:
                 normalized_input = {**entry.options, **normalized_input}
-                if OPTION_REST_LIMIT not in user_input:
+                if user_input.get(OPTION_REST_LIMIT) in (None, ""):
                     normalized_input.pop(OPTION_REST_LIMIT, None)
                 if OPTION_SUPPORT_CAPTURE_ENABLED not in user_input or not user_input[OPTION_SUPPORT_CAPTURE_ENABLED]:
                     normalized_input.pop(OPTION_SUPPORT_CAPTURE_ENABLED, None)
@@ -220,7 +220,7 @@ class VivosunGrowhubOptionsFlow(config_entries.OptionsFlowWithReload):  # type: 
             vol.Optional(
                 OPTION_REST_LIMIT,
                 description={"suggested_value": entry.options.get(OPTION_REST_LIMIT)},
-            ): vol.All(vol.Coerce(int), vol.Range(min=MIN_REST_LIMIT, max=MAX_REST_LIMIT)),
+            ): vol.Any(vol.All(vol.Coerce(int), vol.Range(min=MIN_REST_LIMIT, max=MAX_REST_LIMIT)), "", None),
             vol.Optional(
                 OPTION_SUPPORT_CAPTURE_ENABLED,
                 default=bool(entry.options.get(OPTION_SUPPORT_CAPTURE_ENABLED, False)),

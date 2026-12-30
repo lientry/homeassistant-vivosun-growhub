@@ -53,7 +53,7 @@ class _CoordinatorStub:
         self.last_update_success = True
         self.last_update_success_time = datetime(2026, 3, 5, 12, 0, tzinfo=UTC)
         self.support_capture_active = True
-        self.rest_budget = {"used": 4, "remaining": 26, "retry_after": 0.0}
+        self.rest_budget = {"used": 4, "limit": 30, "remaining": 26, "retry_after": 0.0}
 
     @property
     def devices(self) -> list[DeviceInfo]:
@@ -167,7 +167,7 @@ async def test_diagnostics_redacts_sensitive_values(
     assert coordinator_result["mqtt_connected"] is True
     assert coordinator_result["support_capture_enabled"] is True
     assert coordinator_result["support_capture_active"] is True
-    assert coordinator_result["rest_budget"] == {"used": 4, "remaining": 26, "retry_after": 0.0}
+    assert coordinator_result["rest_budget"] == {"used": 4, "limit": 30, "remaining": 26, "retry_after": 0.0}
     assert coordinator_result["last_update_success"] is True
     assert coordinator_result["shadow_keys"] == ["connection", "light"]
     assert coordinator_result["sensor_keys"] == ["inHumi", "inTemp"]

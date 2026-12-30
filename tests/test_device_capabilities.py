@@ -146,16 +146,18 @@ async def test_recipe_output_requires_current_rest_samples(
                 assert heater.hvac_action == (HVACAction.HEATING if level else HVACAction.IDLE)
         await poll({"time": now - 120, key: 90})
         assert output.native_value == 0
-        await poll({"time": now, key: 30})
+        await poll({"time": now - 20, key: 30})
         with patch("custom_components.vivosun_growhub.coordinator.datetime") as clock:
             clock.now.return_value = datetime.fromtimestamp(now + 181, tz=UTC)
             coordinator.data = coordinator._build_state_snapshot()
             assert not output.available and output.native_value is None
             if heater:
                 assert heater.hvac_action is None
-        for rows in ([], [{"time": now}], [{key: 30}], [{"time": now + 60, key: 30}],
-                     [{"time": now, key: True}], [{"time": now, key: 101}], [{"time": now, key: -1}]):
-            await poll({"time": now, key: 30})
+        for i, rows in enumerate(([], [{"time": now - 15}], [{key: 30}], [{"time": now + 60, key: 30}],
+                                  [{"time": now - 9, key: True}], [{"time": now - 7, key: 101}],
+                                  [{"time": now - 5, key: -1}])):
+            stamp = now - 18 + 2 * i
+            await poll({"time": stamp, key: 30})
             assert output.native_value == 30
             await poll(*rows)
             assert not output.available and output.native_value is None
@@ -267,10 +269,14 @@ async def test_thb1_inventory_point_log_and_availability_without_mqtt(hass: Home
     request.return_value = {"iotDataLogList": [{"time": now - 5, "bTemp": 2500, "bHumi": 6000}]}
     await coordinator._refresh_point_log()
     coordinator.data = coordinator._build_state_snapshot()
+    assert entities["bTemp"].native_value == 20.99 and not entities["bVpd"].available
+    request.return_value = {"iotDataLogList": [{"time": now - 4, "bTemp": 2500, "bHumi": 6000}]}
+    await coordinator._refresh_point_log()
+    coordinator.data = coordinator._build_state_snapshot()
     assert entities["bVpd"].native_value == 1.27
     assert entities["bVpd"].extra_state_attributes == {"quantity": "vpd", "source": "computed"}
 
-    current = {**current, "time": now - 4}
+    current = {**current, "time": now - 3}
     request.return_value = {"iotDataLogList": [current]}
     await coordinator._refresh_point_log()
     coordinator.data = coordinator._build_state_snapshot()

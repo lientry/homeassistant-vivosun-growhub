@@ -25,14 +25,26 @@ async def test_sparse_seed_reports_across_reconnect(hass: HomeAssistant) -> None
     assert reported_seed(coordinator, "device-1") == {
         "quickAct": {"waterTime": 0}, "wtpumpLv": 0, "lackWater": 2, "stage1": {"pumpDailyRuns": 1, "lgtEn": 1},
     }
+    old_route = coordinator._devices[0].mqtt_route
+    assert old_route is not None
     route = MqttRoute("id-VSSBS40-2", "thing/2")
     coordinator._devices = [replace(coordinator._devices[0], mqtt_route=route)]
     coordinator._build_topic_maps()
-    coordinator._reset_shadow_route("device-1", "id-VSSBS40-1")
+    coordinator._reset_shadow_route("device-1", old_route.thing)
     await coordinator._handle_mqtt_publish(
         f"$aws/things/{route.thing}/shadow/get/accepted", json.dumps(report(1, lackWater=0)).encode(), 1,
     )
+    await _receive_seed(coordinator, "update/accepted", latest)
     assert reported_seed(coordinator, "device-1") == {"lackWater": 0}
+
+
+async def test_cleared_child_blocks_older_scalar(hass: HomeAssistant) -> None:
+    coordinator = _real_coordinator(hass)
+    await _receive_seed(coordinator, "update/accepted", report(12, quickAct={"waterTime": None}))
+    await _receive_seed(coordinator, "get/accepted", report(11, quickAct=1))
+    assert "quickAct" not in reported_seed(coordinator, "device-1")
+    await _receive_seed(coordinator, "update/accepted", report(13, quickAct={"waterTime": 60}))
+    assert reported_seed(coordinator, "device-1")["quickAct"] == {"waterTime": 60}
 
 
 async def test_invalid_pump_readings_clear_without_replaying_old_values(hass: HomeAssistant) -> None:
@@ -109,6 +121,7 @@ async def test_stage_boundary_and_explicit_clear(hass: HomeAssistant) -> None:
     coordinator = _real_coordinator(hass)
     await _receive_seed(coordinator, "get/accepted", report(11, state=1, curParams={"lgtLv": 63}))
     await _receive_seed(coordinator, "update/accepted", report(12, state=1))
+    await _receive_seed(coordinator, "get/accepted", report(11, curParams={"pumpEn": 1}))
     assert reported_seed(coordinator, "device-1")["curParams"] == {"lgtLv": 63}
     await _receive_seed(coordinator, "update/accepted", report(14, state=3))
     await _receive_seed(coordinator, "update/documents", {"current": report(13, state=1, curParams={"lgtEn": 1})})

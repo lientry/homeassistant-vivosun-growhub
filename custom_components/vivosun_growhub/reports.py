@@ -49,6 +49,11 @@ class SparseReports:
     def invalidate(self, version: int | None) -> None:
         self.values.clear()
         self.minimum_version = version
+        if version is not None:
+            for path, stamp in tuple(self.stamps.items()):
+                if stamp.version == version:
+                    del self.stamps[path]
+                    self._timestamps.pop(path, None)
 
     def apply(self, changes: object, meta: object, version: int | None, topic: str) -> dict[str, object]:
         self.updated = False
@@ -89,11 +94,11 @@ class SparseReports:
         for i in range(1, len(path)):
             self.values.pop(path[:i], None)
         blocked = False
-        for key in tuple(self.values):
+        for key in self.stamps:
             if key == path or key[:len(path)] != path:
                 continue
             if self._fresh(key, stamp, topic):
-                del self.values[key]
+                self.values.pop(key, None)
             else:
                 blocked = True
         if value is None:

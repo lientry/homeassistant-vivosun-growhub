@@ -134,6 +134,7 @@ _POINT_LOG_WINDOW_SECONDS = 300
 _OUTPUT_MAX_AGE_SECONDS = 180
 _POLL_HEADROOM = 90
 _POLL_TICK = 10
+_MIN_POINT_INTERVAL = 60 - 2 * _POLL_TICK
 _SHADOW_REFRESH_INTERVAL_SECONDS = 30.0
 _SUPPORT_SHADOW_READ_TIMEOUT = 10.0
 _FIELD_CONFIRMATION_TIMEOUT = 15.0
@@ -220,8 +221,6 @@ class _SampleTime:
             return True
         if self.source == "receipt":
             return previous.stamp < self.stamp - _POINT_LOG_WINDOW_SECONDS
-        if self.source == previous.source == "rest":
-            return self.stamp >= previous.stamp
         return self.stamp > previous.stamp
 
 
@@ -2027,7 +2026,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         tasks: dict[int, asyncio.Task[None]] = {}
         started: dict[int, asyncio.Task[None]] = {}
         versions: dict[int, int] = {}
-        for scene_id in self._oldest_gardens(inventory)[:3]:
+        gardens = self._oldest_gardens(inventory)
+        for scene_id in gardens if wait else gardens[:3]:
             if (read := self._garden_reads.get(scene_id)) and read.status == "current":
                 self._garden_reads[scene_id] = GardenPlanRead(read.plans, "refreshing")
             prior = self._garden_read_tasks.get(scene_id)
@@ -2237,7 +2237,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             for key, ttl in (("sample_time", _POINT_LOG_WINDOW_SECONDS), ("output_time", _OUTPUT_MAX_AGE_SECONDS)):
                 stamp = sample.get(key)
                 if type(stamp) is int and end_time - ttl < stamp <= end_time:
-                    interval = min(interval, max(_POLL_TICK, stamp + ttl - end_time - 2 * _POLL_TICK))
+                    interval = min(interval, max(_MIN_POINT_INTERVAL, stamp + ttl - end_time - 2 * _POLL_TICK))
         return interval
 
     async def _refresh_point_log(self, *, limit: int | None = None, scheduled: bool = False) -> None:
@@ -2294,7 +2294,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 if thb:
                     previous = self._sensor_states.get(device.device_id, {}).get("sample_time")
                     stamp = point_log.get("sample_time")
-                    if type(previous) is int and type(stamp) is int and start_time <= stamp < previous <= end_time:
+                    if type(previous) is int and type(stamp) is int and start_time <= stamp <= previous <= end_time:
                         continue
                     self._sensor_states[device.device_id] = dict(
                         normalize_climate(device.model_token, point_log, transport="rest")
@@ -2309,20 +2309,23 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     )
                     values.pop("sample_time", None)
                     readings = self._sensor_states.setdefault(device.device_id, {})
+                    times = self._sample_times.setdefault(device.device_id, {})
                     if output_key := OUTPUT_KEYS.get(device.model_token):
-                        stamp = values.get("output_time")
-                        previous = readings.get("output_time")
-                        if type(stamp) is not int:
-                            values.pop("output_time", None)
-                            values.pop(output_key, None)
+                        stamp = values.pop("output_time", None)
+                        level = values.pop(output_key, None)
+                        if type(stamp) is not int or not start_time <= stamp <= end_time:
+                            stamp = point_log.get("sample_time")
+                            level = None
+                        if stamp is None:
                             readings.pop(output_key, None)
-                        elif type(previous) is int and start_time <= stamp < previous <= end_time:
-                            continue
+                        elif (output := _SampleTime(stamp, "rest")).supersedes(times.get(output_key)):
+                            readings[output_key] = level
+                            readings["output_time"] = stamp
+                            times[output_key] = output
                     if device.device_type == "vseed" and "sample_time" not in point_log:
                         readings.update(values)
                         continue
                     incoming = _SampleTime(sampled, "rest" if "sample_time" in point_log else "receipt")
-                    times = self._sample_times.setdefault(device.device_id, {})
                     for key, value in values.items():
                         if incoming.supersedes(times.get(key)):
                             readings[key] = value

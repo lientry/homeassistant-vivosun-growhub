@@ -294,9 +294,9 @@ async def test_real_api_coordinator_poll_invalidates_only_vseed_readings(hass: H
     timestamp = int(datetime.now(tz=UTC).timestamp())
     api._request_json = AsyncMock(side_effect=[  # type: ignore[method-assign]
         {"iotDataLogList": [
-            {"time": timestamp, "rTemp": 2500, "hTemp": 3482, "pTemp": 2300, "pHumi": 7000, "pVpd": 120},
+            {"time": timestamp - 2, "rTemp": 2500, "hTemp": 3482, "pTemp": 2300, "pHumi": 7000, "pVpd": 120},
         ]},
-        {"iotDataLogList": [{"time": timestamp, "rTemp": -6666, "hTemp": -6666, "pTemp": 2400, "pVpd": -6666}]},
+        {"iotDataLogList": [{"time": timestamp - 1, "rTemp": -6666, "hTemp": -6666, "pTemp": 2400, "pVpd": -6666}]},
         {"iotDataLogList": []},
         {"iotDataLogList": [{"time": timestamp, "pTemp": 2450}]},
     ])
