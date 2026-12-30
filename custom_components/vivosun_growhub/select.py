@@ -27,7 +27,7 @@ from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 from .ports import A22_PORTS
 from .shadow import build_light_mode_payload, build_light_spectrum_payload
-from .vseed import STAGES, command, reported_seed, stage_name
+from .vseed import PUMP_MODES, STAGES, command, pump_mode_name, reported_seed, stage_name
 from .x42 import AI_POLICY, is_x42
 
 if TYPE_CHECKING:
@@ -78,7 +78,10 @@ async def async_setup_entry(
         if device.device_type == "curing_box":
             return [VivosunCureModeSelect(coordinator, device.device_id)]
         if device.device_type == "vseed":
-            return [VivosunSeedStageSelect(coordinator, device.device_id)]
+            return [
+                VivosunSeedStageSelect(coordinator, device.device_id),
+                *(VivosunSeedIrrigationModeSelect(coordinator, device.device_id, phase) for phase in (1, 2, 3)),
+            ]
         result: list[SelectEntity] = []
         if is_x42(device):
             result.append(VivosunX42AILevel(coordinator, device.device_id))
@@ -275,6 +278,44 @@ class VivosunSeedStageSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity
             raise ValueError("Unknown VSeed stage")
         await self.coordinator.async_publish_shadow_update(
             command(("state",), STAGES.index(option)), device_id=self._device_id, qos=1
+        )
+
+
+class VivosunSeedIrrigationModeSelect(CoordinatorEntity[VivosunCoordinator], SelectEntity):  # type: ignore[misc]
+    """Choose a stage recipe's irrigation mode: Light-Dependent or Custom Schedule."""
+
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:sprinkler-variant"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int) -> None:
+        super().__init__(coordinator)
+        if phase not in (1, 2, 3):
+            raise ValueError("Unsupported VSeed stage")
+        self._device_id = device_id
+        self._phase = phase
+        self._attr_options = list(PUMP_MODES.values())
+        self._attr_name = f"{STAGES[phase]} Irrigation Mode"
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_stage{phase}_pumpMode"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        return is_entity_available(self.coordinator, self._device_id)
+
+    @property
+    def current_option(self) -> str | None:
+        stored = reported_seed(self.coordinator, self._device_id).get(f"stage{self._phase}")
+        return pump_mode_name(stored.get("pumpMode")) if isinstance(stored, dict) else None
+
+    async def async_select_option(self, option: str) -> None:
+        code = next((value for value, name in PUMP_MODES.items() if name == option), None)
+        if code is None:
+            raise ServiceValidationError("Unknown VSeed irrigation mode")
+        await self.coordinator.async_publish_shadow_update(
+            command((f"stage{self._phase}", "pumpMode"), code), device_id=self._device_id, qos=1
         )
 
 

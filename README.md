@@ -36,7 +36,7 @@ Each garden in the Vivosun app appears as a native Home Assistant service device
 | GrowHub A22 | Two USB and two AC outputs with Manual, Cycle and temperature/humidity Auto settings | Probe temperature, humidity and VPD |
 | AeroLab THB1 | None | Temperature, humidity, VPD, raw battery reading and Bluetooth signal strength when reported |
 | VGrow | Grow light and fan presets, two USB outputs | Temperature, humidity, VPD, DWC water level and temperature |
-| VSeed S40 | Growth stage, Quick Irrigation, stage temperature, humidity, light and irrigation settings | Root, heater and dome temperature, dome humidity, VPD, current light intensity, current fan level and heater state |
+| VSeed S40 | Growth stage, Quick Irrigation, stage temperature, humidity, light and irrigation settings (mode, start time, runs per day) | Root, heater and dome temperature, dome humidity, VPD, current light intensity, current fan level, heater state, irrigation mode, water pump and Low Water |
 | VCure C80 | Built-in programs, privacy glass, interior light and door lock | Inside and outside temperature, humidity and VPD |
 | AeroStream H05 | Power, manual/auto mode and target humidity | Probe climate and Low Water instead of water level |
 | Other supported AeroStream humidifiers | Power, manual/auto mode and target humidity | Probe climate and water level |

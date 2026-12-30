@@ -12,7 +12,7 @@ from .coordinator import VivosunCoordinator
 from .devices import MODEL_H05
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
-from .vseed import reported_seed
+from .vseed import heating_circulation, low_water, pump_running, reported_seed
 from .x42 import watch_accessory
 
 if TYPE_CHECKING:
@@ -45,6 +45,8 @@ async def async_setup_entry(
             entities.append(VivosunLowWaterBinarySensorEntity(coordinator, device.device_id))
         if device.device_type == "vseed":
             entities.append(VivosunSeedHeaterBinarySensorEntity(coordinator, device.device_id))
+            entities.append(VivosunSeedPumpBinarySensor(coordinator, device.device_id))
+            entities.append(VivosunSeedLowWaterBinarySensor(coordinator, device.device_id))
         return entities
 
     watch_devices(entry, coordinator, async_add_entities, factory)
@@ -143,3 +145,63 @@ class VivosunSeedHeaterBinarySensorEntity(CoordinatorEntity[VivosunCoordinator],
     def is_on(self) -> bool | None:
         level = reported_seed(self.coordinator, self._device_id).get("heaterLv")
         return level > 0 if type(level) is int and 0 <= level <= 100 else None
+
+
+class VivosunSeedPumpBinarySensor(CoordinatorEntity[VivosunCoordinator], BinarySensorEntity):  # type: ignore[misc]
+    """Whether the VSeed water pump is running now, for irrigation or heater circulation."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Water Pump"
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+    _attr_icon = "mdi:water-pump"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_water_pump"
+
+    @property
+    def available(self) -> bool:
+        return is_entity_available(self.coordinator, self._device_id)
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def is_on(self) -> bool | None:
+        return pump_running(reported_seed(self.coordinator, self._device_id))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        seed = reported_seed(self.coordinator, self._device_id)
+        return {"pump_level": seed.get("wtpumpLv"), "heating_circulation": heating_circulation(seed)}
+
+
+class VivosunSeedLowWaterBinarySensor(CoordinatorEntity[VivosunCoordinator], BinarySensorEntity):  # type: ignore[misc]
+    """Whether the last VSeed pump run ran short of water (reported lackWater, checked only while pumping)."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Low Water"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_low_water"
+
+    @property
+    def available(self) -> bool:
+        return is_entity_available(self.coordinator, self._device_id)
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def is_on(self) -> bool | None:
+        return low_water(reported_seed(self.coordinator, self._device_id))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        return {"water_warning_code": reported_seed(self.coordinator, self._device_id).get("lackWater")}
