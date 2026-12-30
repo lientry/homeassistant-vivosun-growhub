@@ -162,6 +162,28 @@ async def test_full_budget_preserves_garden_until_inventory_due(
         await coordinator.async_shutdown()
 
 
+async def test_plan_clear_and_restore_refresh_only_once_per_change(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    await _start_gardens(coordinator)
+    try:
+        mqtt = _MqttStub.instances[0]
+        plan = {"stage1": {"startT": 42}}
+        now = 0
+        monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+        api.calls.clear()
+        for version, value, count in [(1, plan, 1), (2, None, 2), (3, None, 2), (1, plan, 2), (4, plan, 3)]:
+            now += 1900
+            payload = {"version": version, "state": {"reported": {"plan": value}}}
+            await mqtt.emit("$aws/things/thing-1/shadow/update/accepted", json.dumps(payload).encode())
+            await asyncio.gather(*coordinator._garden_read_tasks.values())
+            assert api.calls == ["get_garden_plans:66078"] * count
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_noisy_plans_do_not_consume_fallback_capacity(hass: HomeAssistant, monkeypatch: MonkeyPatch) -> None:
     api = _GardenApiStub()
     coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
@@ -235,6 +257,65 @@ async def test_live_status_and_fallback(hass: HomeAssistant, monkeypatch: Monkey
         assert "device-1" not in coordinator.data["sensors"]
         await mqtt.emit("moved/data-log/status", _frame(stamp, {"inTemp": 2010}))
         assert coordinator.data["sensors"]["device-1"]["probe_temperature"] == 2010
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_live_readings_do_not_reauthorize_controls_after_disconnect(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    device = api.devices[1] = replace(api.devices[1], model="VSCTLE42A")
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    await _start_gardens(coordinator)
+    try:
+        mqtt = _MqttStub.instances[0]
+        sensors = {
+            desc.channel_key: VivosunChannelSensorEntity(coordinator, None, desc, "device-1")
+            for desc in _ALL_SENSOR_DESCRIPTIONS
+        }
+        await mqtt.emit("$aws/things/thing-1/shadow/update/accepted", b'{"state":{"reported":{"connected":0}}}')
+        now = int(datetime.now(UTC).timestamp())
+        await mqtt.emit("topic/1/data-log/status", _frame(now - 1, {"inTemp": 2500, "inHumi": 6000}))
+        assert sensors["inTemp"].available and sensors["inVpd"].available
+        assert not sensors["outTemp"].available
+        await mqtt.emit("topic/1/data-log/status", _frame(now, _VALUES))
+        assert coordinator._live_complete(device)
+        assert sensors["outTemp"].available and sensors["rssi"].available
+        assert not is_entity_available(coordinator, "device-1")
+        with patch("custom_components.vivosun_growhub.coordinator.datetime") as clock:
+            clock.now.return_value = datetime.fromtimestamp(now + 181, UTC)
+            assert not sensors["inTemp"].available
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_live_clock_skew_does_not_extend_freshness_or_reverse_order(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    device = api.devices[1] = replace(api.devices[1], model="VSCTLE42A")
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    await _start_gardens(coordinator)
+    try:
+        mqtt = _MqttStub.instances[0]
+        topic = "topic/1/data-log/status"
+        now = int(datetime.now(UTC).timestamp())
+        with patch("custom_components.vivosun_growhub.coordinator.datetime") as clock:
+            clock.now.return_value = datetime.fromtimestamp(now, UTC)
+            await mqtt.emit(topic, _frame(now + 6, _VALUES))
+            assert not coordinator._live_complete(device)
+            await mqtt.emit(topic, _frame(now + 5, _VALUES))
+            assert coordinator._live_complete(device)
+            assert coordinator.data["sensors"]["device-1"]["probe_temperature"] == 1961
+            clock.now.return_value = datetime.fromtimestamp(now + 4, UTC)
+            await mqtt.emit(topic, _frame(now + 3, {"inTemp": 3200}))
+            await mqtt.emit(topic, _frame(now + 5, {"inTemp": 3300}))
+            assert coordinator.data["sensors"]["device-1"]["probe_temperature"] == 1961
+            clock.now.return_value = datetime.fromtimestamp(now + 181, UTC)
+            assert not coordinator._live_complete(device)
+            clock.now.return_value = datetime.fromtimestamp(now + 301, UTC)
+            assert "probe_temperature" not in coordinator._build_state_snapshot()["sensors"]["device-1"]
     finally:
         await coordinator.async_shutdown()
 

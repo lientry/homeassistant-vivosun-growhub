@@ -332,8 +332,8 @@ class ShadowReports:
                     raw.pop(key, None)
                 raw.update(merged)
                 if "plan" in settings:
-                    plan = merged.get("plan")
-                    target["plan"] = _parse_plan_state(_mapping(plan))
+                    plan = _mapping(merged.get("plan"))
+                    target["plan"] = _parse_plan_state(plan)
         if "seed" in supported:
             seed = supported.pop("seed")
             if reported is not None:
@@ -961,10 +961,14 @@ def _parse_plan_state(plan: dict[str, object]) -> PlanState:
 
 
 
+_LIVE_CLOCK_SKEW_SECONDS = 5
+
+
 def parse_data_log(document: dict[str, object], device_id: str, now: int) -> tuple[int, ChannelSensorState] | None:
     stamp = document.get("timestamp")
     values = document.get("param")
-    if (document.get("deviceId") != device_id or type(stamp) is not int or not now - 180 <= stamp <= now
+    if (document.get("deviceId") != device_id or type(stamp) is not int
+            or not now - 180 <= stamp <= now + _LIVE_CLOCK_SKEW_SECONDS
             or type(document.get("reportType")) is not int or document["reportType"] != 0
             or not isinstance(values, dict)):
         return None

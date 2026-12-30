@@ -216,12 +216,15 @@ class _SampleTime:
     stamp: int
     source: Literal["live", "rest", "receipt"]
     interrupted: bool = False
+    reported: int | None = None
 
     def supersedes(self, previous: _SampleTime | None, *, unchanged: bool = False) -> bool:
         if previous is None or previous.source == "receipt":
             return True
         if self.source == "receipt":
             return previous.stamp < self.stamp - _POINT_LOG_WINDOW_SECONDS
+        if self.reported is not None and previous.reported is not None:
+            return self.reported > previous.reported
         if self.stamp == previous.stamp:
             return previous.interrupted and unchanged and self.source == previous.source
         return self.stamp > previous.stamp
@@ -2694,9 +2697,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                             if owner == device_id
                         }
                     if isinstance(plan, dict):
-                        signature = json.dumps(plan, sort_keys=True)
+                        signature = json.dumps(plan, sort_keys=True) if plan else None
                         if self._reported_plan_signatures.get(device_id) != signature:
-                            self._reported_plan_signatures[device_id] = signature
+                            if signature is None:
+                                self._reported_plan_signatures.pop(device_id, None)
+                            else:
+                                self._reported_plan_signatures[device_id] = signature
                             inventory = self._garden_inventory
                             if inventory is not None:
                                 for garden in inventory.gardens:
@@ -3644,19 +3650,24 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 self._clear_pending_field(field, pending.token, notify=False)
         return False
 
+    def live_sensor_keys(self, device_id: str) -> set[str]:
+        if not self.is_mqtt_connected:
+            return set()
+        cutoff = int(datetime.now(tz=UTC).timestamp()) - 180
+        readings = self._sensor_states.get(device_id, {})
+        return {
+            key for key, sample in self._sample_times.get(device_id, {}).items()
+            if sample.source == "live" and sample.stamp >= cutoff and readings.get(key) is not None
+        }
+
     def _live_complete(self, device: DeviceInfo) -> bool:
-        times = self._sample_times.get(device.device_id)
-        if not times or not self.is_mqtt_connected or device.model_token == MODEL_VGROW:
+        live = self.live_sensor_keys(device.device_id)
+        if not live or device.model_token == MODEL_VGROW:
             return False
         required = normalize_climate(
             device.model_token, dict.fromkeys(sensor_keys(device.device_type, device.model_token), 1), transport="mqtt",
         )
-        cutoff = int(datetime.now(tz=UTC).timestamp()) - 180
-        readings = self._sensor_states.get(device.device_id, {})
-        return bool(required) and all(
-            (sample := times.get(key)) is not None and sample.source == "live"
-            and sample.stamp >= cutoff and readings.get(key) is not None for key in required
-        )
+        return bool(required) and required.keys() <= live
 
     def _merge_sensor_state(self, device_id: str, state: ChannelSensorState, stamp: int | None = None) -> bool:
         device = self.get_device(device_id)
@@ -3664,8 +3675,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return False
         values = normalize_climate(device.model_token, cast("dict[str, int | None]", state), transport="mqtt")
         times = self._sample_times.setdefault(device_id, {})
-        incoming = (_SampleTime(stamp, "live") if stamp is not None
-                    else _SampleTime(int(datetime.now(tz=UTC).timestamp()), "receipt"))
+        now = int(datetime.now(tz=UTC).timestamp())
+        incoming = (_SampleTime(min(stamp, now), "live", reported=stamp) if stamp is not None
+                    else _SampleTime(now, "receipt"))
         values = {k: v for k, v in values.items() if incoming.supersedes(times.get(k))}
         if not values:
             return False

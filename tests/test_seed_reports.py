@@ -38,6 +38,16 @@ async def test_sparse_seed_reports_across_reconnect(hass: HomeAssistant) -> None
     assert reported_seed(coordinator, "device-1") == {"lackWater": 0}
 
 
+async def test_rejected_parent_keeps_all_children(hass: HomeAssistant) -> None:
+    coordinator = _real_coordinator(hass)
+    await _receive_seed(coordinator, "update/accepted", report(10, quickAct={"waterTime": 60}))
+    await _receive_seed(coordinator, "update/accepted", report(12, quickAct={"lightTime": 120}))
+    await _receive_seed(coordinator, "get/accepted", report(11, quickAct=0))
+    assert reported_seed(coordinator, "device-1")["quickAct"] == {"waterTime": 60, "lightTime": 120}
+    await _receive_seed(coordinator, "update/accepted", report(13, quickAct=0))
+    assert reported_seed(coordinator, "device-1")["quickAct"] == 0
+
+
 async def test_cleared_child_blocks_older_scalar(hass: HomeAssistant) -> None:
     coordinator = _real_coordinator(hass)
     await _receive_seed(coordinator, "update/accepted", report(12, quickAct={"waterTime": None}))

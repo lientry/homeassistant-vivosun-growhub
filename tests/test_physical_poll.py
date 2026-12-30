@@ -62,6 +62,24 @@ async def test_empty_poll_can_reconfirm_but_not_replace_same_sample(
         await coordinator.async_shutdown()
 
 
+async def test_heater_recovers_same_output_after_failed_poll(hass: HomeAssistant) -> None:
+    heater = replace(CONTROLLER, model="VSHTW72", device_type="heater")
+    coordinator = coordinator_for(hass, heater)
+    stamp = int(datetime.now(UTC).timestamp()) - 10
+    sample = {"sample_time": stamp, "output_time": stamp, "heat.lv": 75}
+    coordinator._api.get_point_log = AsyncMock(side_effect=[
+        sample, VivosunResponseError("unavailable"), sample,
+        {**sample, "sample_time": stamp + 1, "output_time": stamp + 1},
+    ])
+    try:
+        for expected in (75, None, 75, 75):
+            await coordinator._refresh_point_log()
+            readings = coordinator._build_state_snapshot()["sensors"][heater.device_id]
+            assert readings.get("heat.lv") == expected
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_rest_output_and_climate_order_independently(hass: HomeAssistant) -> None:
     heater = replace(CONTROLLER, model="VSHTW72", device_type="heater")
     coordinator = coordinator_for(hass, heater)
