@@ -292,3 +292,35 @@ async def test_invalid_garden_id_never_sends_request() -> None:
     with pytest.raises(ValueError):
         await client.get_garden_plans(_tokens(), 0)
     assert session.calls == []
+
+
+@pytest.mark.parametrize("raw_client_id", ["", "   ", None])
+def test_garden_inventory_and_plans_treat_blank_client_id_as_none(raw_client_id: object) -> None:
+    garden = _garden(10, "My Garden", "controller-a")
+    devices = cast("list[dict[str, object]]", garden["iotDeviceList"])
+    devices.append({"deviceId": "sensor-thb1", "clientId": raw_client_id})
+
+    inventory = parse_garden_inventory({"iotSceneList": [garden]})
+    assert [(m.device_id, m.client_id) for m in inventory.gardens[0].members] == [
+        ("controller-a", "synthetic-controller-a"),
+        ("sensor-thb1", None),
+    ]
+
+    plan = _plan(10, 101, "Autoflower", _stage(101, 1001, 0), devices=("controller-a",))
+    plan_devices = cast("list[dict[str, object]]", plan["iotDeviceList"])
+    plan_devices.append({"deviceId": "sensor-thb1", "clientId": raw_client_id})
+
+    plans = parse_garden_plans(_plans_payload(10, plan), scene_id=10)
+    assert [(m.device_id, m.client_id) for m in plans.plans[0].members] == [
+        ("controller-a", "synthetic-controller-a"),
+        ("sensor-thb1", None),
+    ]
+
+
+def test_garden_inventory_still_rejects_non_string_client_id() -> None:
+    garden = _garden(10, "My Garden", "controller-a")
+    devices = cast("list[dict[str, object]]", garden["iotDeviceList"])
+    devices.append({"deviceId": "sensor-thb1", "clientId": 123})
+
+    with pytest.raises(VivosunResponseError, match="clientId"):
+        parse_garden_inventory({"iotSceneList": [garden]})

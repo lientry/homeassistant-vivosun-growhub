@@ -147,6 +147,8 @@ def _members(value: object, context: str) -> tuple[GardenMember, ...]:
             raise VivosunResponseError("Duplicate device reference")
         seen.add(device_id)
         client_id = member.get("clientId")
+        if isinstance(client_id, str) and not client_id.strip():
+            client_id = None
         if client_id is not None:
             client_id = _str(client_id, "clientId")
         result.append(GardenMember(device_id=device_id, client_id=client_id))
