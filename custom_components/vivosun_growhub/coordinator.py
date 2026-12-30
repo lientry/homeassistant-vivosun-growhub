@@ -60,6 +60,7 @@ from .devices import (
     S04_REPORTED_KEYS,
     model_from_client_id,
     normalize_climate,
+    publishes_live_telemetry,
     sensor_keys,
 )
 from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunRateLimitError, VivosunResponseError
@@ -2381,7 +2382,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._channel_topic_to_device_id[TOPIC_CHANNEL_APP.format(topic_prefix=route.channel_prefix)] = (
                 device.device_id
             )
-            if device.device_type == "controller":
+            if publishes_live_telemetry(device.device_type, device.model_token):
                 self._channel_topic_to_device_id[TOPIC_DATA_LOG.format(topic_prefix=route.channel_prefix)] = (
                     device.device_id
                 )
@@ -2423,7 +2424,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._mqtt_client = mqtt_client
         self._route_owners[route] = primary.device_id
         self._subscribed_routes.add(route)
-        if primary.device_type == "controller":
+        if publishes_live_telemetry(primary.device_type, primary.model_token):
             await self._subscribe_telemetry(mqtt_client, route)
 
         # Subscribe additional devices beyond the primary
@@ -2502,7 +2503,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 await mqtt_client.subscribe([(TOPIC_SHADOW_UPDATE_REJECTED.format(thing=route.thing), 1)])
             except (MQTTError, TimeoutError):
                 self._logger.warning("Cloud command rejection subscription unavailable; timeout remains active")
-        if device.device_type == "controller" and still_current():
+        if publishes_live_telemetry(device.device_type, device.model_token) and still_current():
             await self._subscribe_telemetry(mqtt_client, route)
         if track and still_current():
             self._subscribed_routes.add(route)
@@ -2721,11 +2722,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 elif topic.endswith("/update/delta"):
                     self._parse_json_object(payload)
             elif topic.endswith("/data-log/status"):
-                sample = parse_data_log(
-                    self._parse_json_object(payload), device_id, int(datetime.now(tz=UTC).timestamp()),
-                )
+                document = self._parse_json_object(payload)
+                sample = parse_data_log(document, device_id, int(datetime.now(tz=UTC).timestamp()))
                 if sample is not None:
                     updated = self._merge_sensor_state(device_id, sample[1], sample[0])
+                    updated = self._merge_live_output(device_id, document, sample[0]) or updated
             elif topic.endswith("/channel/app") and (readings := parse_channel_sensor_payload(payload)):
                 self._merge_sensor_state(device_id, readings)
                 self._set_shadow_connection_state(device_id, True)
@@ -3687,6 +3688,30 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return False
         times.update(dict.fromkeys(values, incoming))
         self._sensor_states.setdefault(device_id, {}).update(values)
+        return True
+
+    def _merge_live_output(self, device_id: str, document: dict[str, object], stamp: int) -> bool:
+        """Apply a live heater or humidifier level under the key used by point logs."""
+        device = self.get_device(device_id)
+        output_key = OUTPUT_KEYS.get(device.model_token) if device is not None else None
+        values = document.get("param")
+        if output_key is None or not isinstance(values, dict):
+            return False
+        channel, field = output_key.split(".")
+        output = values.get(channel)
+        if not isinstance(output, dict) or field not in output:
+            return False
+        times = self._sample_times.setdefault(device_id, {})
+        measured = min(stamp, int(datetime.now(tz=UTC).timestamp()))
+        incoming = _SampleTime(measured, "live", reported=stamp)
+        if not incoming.supersedes(times.get(output_key)):
+            return False
+        level = output[field]
+        times[output_key] = incoming
+        self._sensor_states.setdefault(device_id, {}).update({
+            output_key: level if type(level) is int and 0 <= level <= 100 else None,
+            "output_time": measured,
+        })
         return True
 
     def _set_shadow_connection_state(self, device_id: str, connected: bool) -> None:

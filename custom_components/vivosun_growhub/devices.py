@@ -46,6 +46,8 @@ OUTPUT_KEYS = {
     MODEL_W72: SENSOR_KEY_HEATER_OUTPUT,
     MODEL_H05: SENSOR_KEY_HUMIDIFIER_OUTPUT,
 }
+# Models confirmed to publish timestamped readings on their data-log topic.
+_LIVE_TELEMETRY_MODELS = frozenset({MODEL_A22, MODEL_H05, MODEL_W70, MODEL_W72})
 THB1_GROUP = 6
 S04_LIGHT_MAX = 4096
 S04_REPORTED_KEYS = frozenset({"pCo2", "pLgt"})
@@ -151,6 +153,10 @@ def normalize_climate(
 def sensor_keys(device_type: str, model_token: str) -> frozenset[str]:
     keys = _SENSORS_BY_MODEL.get(model_token, _SENSORS_BY_TYPE.get(device_type, frozenset()))
     return keys | {OUTPUT_KEYS[model_token]} if model_token in OUTPUT_KEYS else keys
+
+
+def publishes_live_telemetry(device_type: str, model_token: str) -> bool:
+    return device_type == "controller" or model_token in _LIVE_TELEMETRY_MODELS
 
 
 def infer_device_type(name: str, model: str = "", *, client_id: str = "") -> str:

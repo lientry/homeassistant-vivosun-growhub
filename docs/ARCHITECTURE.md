@@ -117,6 +117,8 @@ Storage loads without startup/reconnect actuation. Disabling the option leaves p
 
 Climate telemetry polls `/iot/data/getPointLog` on a 90-second coordinator interval, using the newest returned row. MQTT controls do not imply a fresh REST measurement.
 
+Controllers, A22, H05, W70 and W72 also publish timestamped readings about once a minute on their `data-log/status` topic. While a device's live readings are complete and recent, it needs no point-log requests; if they stop or lack a required reading, polling resumes.
+
 Support capture is local and opt-in. Account discovery supplies its routing inventory independently of entity eligibility. Skipped devices with valid thing names can supply evidence without receiving controls.
 
 A dedicated MQTT session subscribes to exact classic shadow responses and discovered channel topics, and requests a token-correlated shadow read for each candidate. Primary-session observations are recorded once; the capture session supplies skipped-device or otherwise unavailable observations. Repeated messages from the same source remain separate events.
