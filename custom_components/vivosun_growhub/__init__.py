@@ -16,6 +16,7 @@ from .const import (
     CONF_PASSWORD,
     DOMAIN,
     OPTION_REMEMBER_MANUAL_SETTINGS,
+    OPTION_REST_LIMIT,
     OPTION_SUPPORT_CAPTURE_ENABLED,
     PLATFORMS,
     SERVICE_START_SUPPORT_CAPTURE,
@@ -183,6 +184,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         async_get_clientsession(hass),
         email=email_value,
         password=password_value,
+        rest_limit=entry.options.get(OPTION_REST_LIMIT),
     )
 
     try:

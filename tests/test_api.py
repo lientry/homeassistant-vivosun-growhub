@@ -11,9 +11,11 @@ import aiohttp
 import pytest
 
 from custom_components.vivosun_growhub.api import VivosunApiClient
+from custom_components.vivosun_growhub.budget import RequestBudget, account_budget
 from custom_components.vivosun_growhub.exceptions import (
     VivosunAuthError,
     VivosunConnectionError,
+    VivosunRateLimitError,
     VivosunResponseError,
 )
 from custom_components.vivosun_growhub.models import AuthTokens, MqttRoute
@@ -28,6 +30,7 @@ class _MockResponse:
 
     def __init__(self, *, status: int, payload: object) -> None:
         self.status = status
+        self.headers: dict[str, str] = {}
         self._payload = payload
 
     async def __aenter__(self) -> _MockResponse:
@@ -68,6 +71,228 @@ def _valid_tokens() -> AuthTokens:
         refresh_token="refresh-token-value",
         user_id="153685567990966911",
     )
+
+
+async def test_account_limit_survives_new_clients(hass: object, monkeypatch: MonkeyPatch) -> None:
+    now = 100.0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = account_budget(hass, " USER@example.com ")
+    assert account_budget(hass, "user@example.com") is budget
+    assert account_budget(hass, "other@example.com") is not budget
+    payload = {"success": True, "message": "ok", "data": {"deviceGroup": {}}}
+    session = _MockSession([_MockResponse(status=200, payload=payload) for _ in range(31)])
+    client = VivosunApiClient(cast("aiohttp.ClientSession", session), budget=budget)
+    await client.get_devices(_valid_tokens())
+    now += 10
+    for _ in range(29):
+        await client.get_devices(_valid_tokens())
+    replacement = VivosunApiClient(cast("aiohttp.ClientSession", session), budget=budget)
+    with pytest.raises(VivosunRateLimitError):
+        await replacement.login("user@example.com", "secret")
+    assert budget.snapshot() == {"used": 30, "limit": 30, "remaining": 0, "retry_after": 3590}
+    now += 3590
+    assert budget.remaining == 1
+    await replacement.get_devices(_valid_tokens())
+    assert budget.retry_after == 10
+    assert len(session.calls) == 31
+
+
+def test_usage_cannot_increase_automatic_limit() -> None:
+    budget = RequestBudget()
+    budget.set_fallback_demand({"controller": 18})
+    for _ in range(30):
+        with budget.request(login=False, point_device="controller"):
+            pass
+    with pytest.raises(VivosunRateLimitError), budget.request(login=False, point_device="controller"):
+        pytest.fail("point reads raised their own limit")
+    assert budget.limit == 30
+
+
+def test_fallback_demand_never_bypasses_strict_or_rolling_limits(monkeypatch: MonkeyPatch) -> None:
+    now = 0.0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = RequestBudget()
+    budget.configure(30)
+    budget.set_fallback_demand({"heater": 400})
+    for _ in range(30):
+        with budget.request(login=False, point_device="heater"):
+            pass
+    with pytest.raises(VivosunRateLimitError), budget.request(login=False, point_device="heater"):
+        pytest.fail("strict limit exceeded")
+    budget.configure(None)
+    assert budget.remaining == 210
+    for _ in range(210):
+        with budget.request(login=False, point_device="heater"):
+            pass
+    with pytest.raises(VivosunRateLimitError), budget.request(login=True):
+        pytest.fail("automatic ceiling exceeded")
+    budget.set_fallback_demand({})
+    now = 3599
+    assert budget.remaining == 0
+    now = 3600
+    assert budget.remaining == 30
+
+
+def test_recovering_mqtt_does_not_spend_another_devices_capacity(monkeypatch: MonkeyPatch) -> None:
+    now = 0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = RequestBudget()
+    for _ in range(6):
+        with budget.request(login=False):
+            pass
+    budget.set_fallback_demand({"heater": 40, "controller": 18})
+    for now in range(0, 7200, 30):
+        if now == 1800:
+            budget.set_fallback_demand({"heater": 40})
+        if now < 1800 and now % 210 == 0:
+            with budget.request(login=False, point_device="controller"):
+                pass
+        if now % 90 == 0:
+            with budget.request(login=False, point_device="heater"):
+                pass
+    assert budget.snapshot()["used"] == 40
+    assert budget.limit == 52
+
+
+def test_fresher_samples_do_not_spend_other_devices_capacity(monkeypatch: MonkeyPatch) -> None:
+    now = 0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = RequestBudget()
+    budget.set_fallback_demand({"heater": 90, "controller": 18})
+    for now in range(0, 3600, 10):
+        if now == 2400:
+            budget.set_fallback_demand({"heater": 40, "controller": 18})
+        if now % 210 == 0:
+            with budget.request(login=False, point_device="controller"):
+                pass
+        if now % (40 if now < 2400 else 90) == 0:
+            with budget.request(login=False, point_device="heater"):
+                pass
+    assert 0 < budget.remaining < 30
+
+
+@pytest.mark.parametrize("status", [429, 403, 200])
+async def test_throttle_before_auth_and_single_probe(status: int, monkeypatch: MonkeyPatch) -> None:
+    now = 10.0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = RequestBudget()
+    rejected = _MockResponse(
+        status=status,
+        payload=AssertionError() if status == 429 else {"success": False, "message": "Login request rate too high!"},
+    )
+    rejected.headers["Retry-After"] = "120"
+    started = asyncio.Event()
+
+    class Pending(_MockResponse):
+        async def json(self, *, content_type: str | None = None) -> object:
+            started.set()
+            await asyncio.Future()
+
+    success = {"success": True, "message": "ok", "data": {"deviceGroup": {}}}
+    session = _MockSession([rejected, Pending(status=200, payload=None), _MockResponse(status=200, payload=success)])
+    client = VivosunApiClient(cast("aiohttp.ClientSession", session), budget=budget)
+    with pytest.raises(VivosunRateLimitError):
+        await client.get_devices(_valid_tokens())
+    assert budget.retry_after == 120
+    now += 120
+    task = asyncio.create_task(client.get_devices(_valid_tokens()))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        with pytest.raises(VivosunRateLimitError):
+            await client.get_devices(_valid_tokens())
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await client.get_devices(_valid_tokens()) == []
+    assert len(session.calls) == 3
+    assert budget.remaining == 27
+    assert budget.retry_after == 0
+
+
+@pytest.mark.parametrize("failure", [aiohttp.ClientConnectionError(), {"success": False, "message": "rejected secret"}])
+async def test_failed_renewal_blocks_expired_token_sweep(failure: object, monkeypatch: MonkeyPatch) -> None:
+    now = 0.0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = RequestBudget()
+    expired = _MockResponse(status=401, payload={})
+    session = _MockSession([expired, _MockResponse(status=200, payload=failure)] * 2)
+    client = VivosunApiClient(cast("aiohttp.ClientSession", session), budget=budget)
+    for minimum in (45, 90):
+        with pytest.raises(VivosunAuthError):
+            await client.get_devices(_valid_tokens())
+        with pytest.raises((VivosunConnectionError, VivosunResponseError)) as caught:
+            await client.login("user@example.com", "secret")
+        assert "secret" not in str(caught.value)
+        assert minimum <= budget.retry_after <= minimum * 4 / 3
+        for _ in range(9):
+            with pytest.raises(VivosunRateLimitError):
+                await client.get_devices(_valid_tokens())
+        now += 121
+    assert len(session.calls) == 4
+
+
+async def test_retry_after_date(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.time", lambda: 0.0)
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: 123.0)
+    budget = RequestBudget()
+    rejected = _MockResponse(status=429, payload=None)
+    rejected.headers["Retry-After"] = "Thu, 01 Jan 1970 01:00:00 GMT"
+    client = VivosunApiClient(cast("aiohttp.ClientSession", _MockSession([rejected])), budget=budget)
+    with pytest.raises(VivosunRateLimitError):
+        await client.login("user@example.com", "secret")
+    assert budget.retry_after == 3600
+
+
+async def test_setup_waits_for_enough_requests(monkeypatch: MonkeyPatch) -> None:
+    now = 0.0
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    budget = RequestBudget()
+    for i in range(30):
+        now = float(i)
+        with budget.request(login=False):
+            pass
+    now = 3601
+    with pytest.raises(VivosunRateLimitError), budget.bootstrap(3):
+        pytest.fail("Only two slots available")
+    now = 3602
+
+    async def concurrent() -> None:
+        with budget.request(login=False):
+            pytest.fail("Setup capacity reserved")
+
+    with budget.bootstrap(3):
+        with pytest.raises(VivosunRateLimitError):
+            await asyncio.create_task(concurrent())
+        for i in range(3):
+            with budget.request(login=i == 0):
+                pass
+    assert budget.remaining == 0
+
+
+async def test_too_many_requests_on_login_pauses_other_endpoints(caplog: pytest.LogCaptureFixture) -> None:
+    budget = RequestBudget()
+    session = _MockSession([_MockResponse(status=200, payload={
+        "success": False, "code": 900000000, "message": "Too many requests",
+    })])
+    client = VivosunApiClient(cast("aiohttp.ClientSession", session), budget=budget)
+    with pytest.raises(VivosunRateLimitError):
+        await client.login("user@example.com", "secret")
+    for _ in range(10):
+        with pytest.raises(VivosunRateLimitError):
+            await client.get_devices(_valid_tokens())
+    assert len(session.calls) == 1
+    assert caplog.text.count("Pausing Vivosun") == 1
+    assert "secret" not in caplog.text and "user@example.com" not in caplog.text
+
+
+async def test_generic_vendor_code_does_not_throttle() -> None:
+    budget = RequestBudget()
+    response = _MockResponse(status=200, payload={"success": False, "code": 900000000, "message": "schema error"})
+    client = VivosunApiClient(cast("aiohttp.ClientSession", _MockSession([response])), budget=budget)
+    with pytest.raises(VivosunResponseError):
+        await client.get_devices(_valid_tokens())
+    assert budget.retry_after == 0
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -646,19 +871,13 @@ async def test_get_point_log_returns_latest_sensor_snapshot() -> None:
     )
 
     assert snapshot == {
+        "sample_time": 200,
         "inTemp": 2004,
         "inHumi": 5508,
         "inVpd": 105,
         "outTemp": 1985,
         "outHumi": 5449,
         "outVpd": 105,
-        "bTemp": None,
-        "bHumi": None,
-        "bVpd": None,
-        "pTemp": None,
-        "pHumi": None,
-        "pVpd": None,
-        "waterLv": None,
         "waterT": None,
         "coreTemp": 3839,
         "rssi": -35,

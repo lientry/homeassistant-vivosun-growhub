@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from math import ceil
 from typing import TYPE_CHECKING, Literal, TypeAlias, TypeVar, cast
 from uuid import uuid4
 
@@ -28,6 +29,7 @@ from .a22 import (
 )
 from .api import VivosunApiClient, is_firmware_version
 from .aws_auth import AWS_CREDENTIAL_REFRESH_SKEW, AwsAuthClient, AwsCredentials
+from .budget import account_budget
 from .const import (
     CFAN_LEVEL_MAP,
     DFAN_LEVEL_MAP,
@@ -35,6 +37,7 @@ from .const import (
     MODE_MANUAL,
     SENSOR_UNAVAILABLE_SENTINEL,
     TOPIC_CHANNEL_APP,
+    TOPIC_DATA_LOG,
     TOPIC_SHADOW_GET,
     TOPIC_SHADOW_GET_ACCEPTED,
     TOPIC_SHADOW_UPDATE,
@@ -50,14 +53,16 @@ from .devices import (
     MODEL_E42AP,
     MODEL_H05,
     MODEL_THB1,
+    MODEL_VGROW,
     MODEL_X42,
     OUTPUT_KEYS,
     S04_LIGHT_MAX,
     S04_REPORTED_KEYS,
     model_from_client_id,
     normalize_climate,
+    sensor_keys,
 )
-from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunResponseError
+from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunRateLimitError, VivosunResponseError
 from .garden_topology import GardenTopology, garden_membership
 from .gardens import GardenPlanRead
 from .h05 import H05Reports
@@ -66,10 +71,12 @@ from .models import Firmware
 from .mqtt_client import MQTTClient, MQTTConnectionError, MQTTError
 from .ports import A22_PORTS, E42AP_CONFIGURED_PORTS, build_manual_port_payload
 from .redaction import redact_identifier
+from .reports import ReportStamp, is_fresh
 from .shadow import (
     ChannelSensorState,
     ReportedFields,
     ShadowParseError,
+    ShadowReports,
     ShadowV1State,
     accepted_desired_light_level_timestamp,
     build_cfan_level_payload,
@@ -78,6 +85,7 @@ from .shadow import (
     clamp_light_level,
     extract_shadow_reported,
     parse_channel_sensor_payload,
+    parse_data_log,
     parse_reported_fragment,
     parse_shadow_document,
     reported_light_level_timestamp,
@@ -124,12 +132,15 @@ _RECONNECT_BACKOFF_MAX = 60.0
 _RECONNECT_HEALTH_CHECK_SECONDS = 2.0
 _POINT_LOG_WINDOW_SECONDS = 300
 _OUTPUT_MAX_AGE_SECONDS = 180
+_POLL_HEADROOM = 90
+_POLL_TICK = 10
+_MIN_POINT_INTERVAL = 60 - 2 * _POLL_TICK
 _SHADOW_REFRESH_INTERVAL_SECONDS = 30.0
 _SUPPORT_SHADOW_READ_TIMEOUT = 10.0
 _FIELD_CONFIRMATION_TIMEOUT = 15.0
-_INVENTORY_REFRESH_INTERVAL = timedelta(minutes=10)
+_INVENTORY_REFRESH_INTERVAL = timedelta(minutes=30)
 _GARDEN_TICK_INTERVAL = timedelta(minutes=1)
-_GARDEN_READ_INTERVAL = timedelta(minutes=2)
+_GARDEN_READ_INTERVAL = timedelta(minutes=15)
 _GARDEN_EVENT_COALESCE_SECONDS = 0.05
 
 
@@ -195,19 +206,36 @@ class _ShadowRouteBoundary:
 
 
 @dataclass(frozen=True, slots=True)
-class _ReportedFieldProvenance:
-    """Shadow version and leaf timestamp for one genuinely reported field."""
+class _PointPoll:
+    due: float
+    interval: int
 
-    version: int | None
-    timestamp: int | None
+
+@dataclass(frozen=True, slots=True)
+class _SampleTime:
+    stamp: int
+    source: Literal["live", "rest", "receipt"]
+    interrupted: bool = False
+    reported: int | None = None
+
+    def supersedes(self, previous: _SampleTime | None, *, unchanged: bool = False) -> bool:
+        if previous is None or previous.source == "receipt":
+            return True
+        if self.source == "receipt":
+            return previous.stamp < self.stamp - _POINT_LOG_WINDOW_SECONDS
+        if self.reported is not None and previous.reported is not None:
+            return self.reported > previous.reported
+        if self.stamp == previous.stamp:
+            return previous.interrupted and unchanged and self.source == previous.source
+        return self.stamp > previous.stamp
 
 
 @dataclass(slots=True)
 class _X42Reports:
     values: dict[Path, int | None] = dataclass_field(default_factory=dict)
     identity: dict[Path, int | None] = dataclass_field(default_factory=dict)
-    provenance: dict[Path, _ReportedFieldProvenance] = dataclass_field(default_factory=dict)
-    invalidated: dict[Path, _ReportedFieldProvenance] = dataclass_field(default_factory=dict)
+    provenance: dict[Path, ReportStamp] = dataclass_field(default_factory=dict)
+    invalidated: dict[Path, ReportStamp] = dataclass_field(default_factory=dict)
     pairing: dict[Accessory, str | None] = dataclass_field(default_factory=dict)
 
 
@@ -253,9 +281,9 @@ class _A22Pending:
 
     token: str
     expected: dict[tuple[str, ...], int]
-    baseline: dict[tuple[str, ...], _ReportedFieldProvenance]
+    baseline: dict[tuple[str, ...], ReportStamp]
     confirmed: set[tuple[str, ...]]
-    reports: dict[tuple[str, ...], _ReportedFieldProvenance]
+    reports: dict[tuple[str, ...], ReportStamp]
     timeout: asyncio.TimerHandle
     accepted_version: int | None = None
     accepted_timestamps: dict[tuple[str, ...], int] | None = None
@@ -270,37 +298,6 @@ class _A22Receipt:
     group: tuple[str, ...]
     paths: tuple[tuple[str, ...], ...]
     timeout: asyncio.TimerHandle
-
-
-def _reported_field_is_fresh(
-    previous: _ReportedFieldProvenance | None, incoming: _ReportedFieldProvenance, topic: str,
-    *, version_breaks_timestamp_ties: bool = False,
-) -> bool:
-    """Reject stale per-leaf reads without imposing whole-shadow ordering.
-
-    Equal-version reports can supply different fields. Metadata timestamps have
-    one-second precision, so same-time GETs cannot override known reports by default.
-    """
-    if previous is None:
-        return True
-    if previous.version is not None and (incoming.version is None or incoming.version < previous.version):
-        return False
-    if previous.timestamp is not None and incoming.timestamp is not None:
-        if incoming.timestamp < previous.timestamp:
-            return False
-        if incoming.timestamp == previous.timestamp and topic.endswith("/get/accepted") and not (
-            version_breaks_timestamp_ties and previous.version is not None
-            and incoming.version is not None and incoming.version > previous.version
-        ):
-            return False
-    if (
-        previous.version == incoming.version and previous.version is not None
-        and (incoming.timestamp is None or (
-            previous.timestamp is not None and incoming.timestamp <= previous.timestamp
-        ))
-    ):
-        return False
-    return not (previous.timestamp is not None and incoming.timestamp is None and incoming.version is None)
 
 
 @dataclass(slots=True)
@@ -325,6 +322,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         *,
         email: str,
         password: str,
+        rest_limit: int | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         """Initialize coordinator dependencies and lifecycle state."""
@@ -333,15 +331,23 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             hass,
             coordinator_logger,
             name=DOMAIN,
-            update_interval=timedelta(seconds=90),
+            update_interval=timedelta(seconds=_POLL_TICK),
+            always_update=False,
         )
         self._logger = coordinator_logger
-        self._api = VivosunApiClient(session)
+        self._budget = account_budget(hass, email)
+        self._budget.configure(rest_limit)
+        self._point_polls: dict[str, _PointPoll] = {}
+        self._next_point_poll = 0.0
+        self._next_shadow_check = 0.0
+        self._next_plan_poll = 0.0
+        self._api = VivosunApiClient(session, budget=self._budget)
         self._aws_auth = AwsAuthClient(session)
         self._email = email
         self._password = password
 
         self._tokens: AuthTokens | None = None
+        self._renewal_required = False
         self._auth_lock = asyncio.Lock()
         self._aws_identity: AwsIdentity | None = None
         self._aws_credentials: AwsCredentials | None = None
@@ -355,6 +361,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._garden_read_limit = asyncio.Semaphore(3)
         self._garden_read_tasks: dict[int, asyncio.Task[None]] = {}
         self._garden_read_versions: dict[int, int] = {}
+        self._plan_events: set[int] = set()
         self._garden_read_last_attempt: dict[int, datetime] = {}
         self._physical_sample_versions: dict[str, int] = {}
         self._reported_plan_signatures: dict[str, str] = {}
@@ -382,33 +389,34 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
         # Per-device state keyed by device_id
         self._shadow_states: dict[str, dict[str, object]] = {}
+        self._shadow_reports: defaultdict[str, ShadowReports] = defaultdict(ShadowReports)
         self._h05_reports: defaultdict[str, H05Reports] = defaultdict(H05Reports)
         self._heater_reports: defaultdict[str, ReportedFields] = defaultdict(ReportedFields)
         self._shadow_versions: dict[str, int] = {}
         self._shadow_route_boundaries: dict[str, _ShadowRouteBoundary] = {}
         self._e25_selection: dict[str, int | None] = {}
-        self._e25_selection_provenance: dict[str, _ReportedFieldProvenance] = {}
-        self._e42ap_reported: dict[tuple[str, str], tuple[int | None, _ReportedFieldProvenance]] = {}
+        self._e25_selection_provenance: dict[str, ReportStamp] = {}
+        self._e42ap_reported: dict[tuple[str, str], tuple[int | None, ReportStamp]] = {}
         self._pending_fields: dict[_FieldKey, _PendingField] = {}
-        self._reported_fields: dict[tuple[str, _Channel, str], _ReportedFieldProvenance] = {}
+        self._reported_fields: dict[tuple[str, _Channel, str], ReportStamp] = {}
         self._has_reported_fields: set[_FieldKey] = set()
         self._locally_commanded_fields: set[_FieldKey] = set()
         self._already_confirmed_tokens: dict[str, _ConfirmedCommandReceipt] = {}
         self._confirmed_spectrum: dict[str, int | None] = {}
-        self._spectrum_report_provenance: dict[str, _ReportedFieldProvenance] = {}
+        self._spectrum_report_provenance: dict[str, ReportStamp] = {}
         self.manual_preferences: ManualPreferences | None = None
         self._pending_manual_choices: dict[str, _PendingManualChoice] = {}
         self._manual_choice_generation = 0
         self._last_accepted_manual_generation: dict[tuple[str, str], int] = {}
         self._manual_choice_lock = asyncio.Lock()
         self._confirmed_manual_facts: dict[tuple[str, str], dict[str, int | None]] = {}
-        self._manual_fact_provenance: dict[tuple[str, str, str], _ReportedFieldProvenance] = {}
+        self._manual_fact_provenance: dict[tuple[str, str, str], ReportStamp] = {}
         self._manual_reported_channels: dict[str, set[str]] = {}
         self._manual_fact_recovery: dict[str, _ManualFactRecovery] = {}
         self._x42_reports: dict[str, _X42Reports] = {}
         self._a22_reported: dict[tuple[str, str], dict[str, object]] = {}
-        self._a22_provenance: dict[tuple[str, str, tuple[str, ...]], _ReportedFieldProvenance] = {}
-        self._a22_last: dict[tuple[str, str, tuple[str, ...]], _ReportedFieldProvenance] = {}
+        self._a22_provenance: dict[tuple[str, str, tuple[str, ...]], ReportStamp] = {}
+        self._a22_last: dict[tuple[str, str, tuple[str, ...]], ReportStamp] = {}
         self._a22_reads: dict[str, str] = {}
         self._a22_pending: dict[tuple[str, str, tuple[str, ...]], _A22Pending] = {}
         self._a22_receipts: dict[str, _A22Receipt] = {}
@@ -416,6 +424,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._a22_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._field_generation = 0
         self._sensor_states: dict[str, dict[str, object]] = {}
+        self._sample_times: dict[str, dict[str, _SampleTime]] = {}
 
         # Reverse lookups for MQTT topic routing
         self._thing_to_device_id: dict[str, str] = {}
@@ -544,6 +553,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         return unsubscribe
 
     @property
+    def rest_budget(self) -> dict[str, float]:
+        return self._budget.snapshot()
+
+    @property
     def support_capture_active(self) -> bool:
         """Return whether support capture is active."""
         return self._support_capture.active
@@ -581,8 +594,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
     async def _async_update_data(self) -> dict[str, object]:
         """Poll climate telemetry while MQTT handles device control and push state."""
         await self.async_refresh_inventory()
-        await self._refresh_point_log()
-        await self._async_refresh_stale_shadow_states()
+        await self._refresh_point_log(limit=1, scheduled=True)
+        if self.hass.loop.time() >= self._next_shadow_check:
+            await self._async_refresh_stale_shadow_states()
+            self._next_shadow_check = self.hass.loop.time() + 90
         return self._build_state_snapshot()
 
     async def async_start(self) -> None:
@@ -593,7 +608,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
             self._shutdown_event.clear()
             self._reconnect_event.clear()
-            await self._bootstrap_chain()
+            with self._budget.bootstrap(3):
+                await self._bootstrap_chain()
             await self.async_refresh_inventory(initial_devices=self._all_devices, wait_for_plans=False)
             if (not self._all_devices and not self._capture_devices and not self.skipped_devices_snapshot()
                     and not (self._garden_inventory and self._garden_inventory.gardens)):
@@ -614,7 +630,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._unsub_garden_tick = async_track_time_interval(
                 self.hass, self._async_garden_tick, _GARDEN_TICK_INTERVAL,
             )
-            await self._refresh_point_log()
+            await self._refresh_point_log(limit=2)
             self.async_set_updated_data(self._build_state_snapshot())
 
     async def async_shutdown(self) -> None:
@@ -681,6 +697,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 pending.timeout.cancel()
             self._pending_fields.clear()
             self._reported_fields.clear()
+            self._shadow_reports.clear()
             self._has_reported_fields.clear()
             self._locally_commanded_fields.clear()
             self._confirmed_spectrum.clear()
@@ -695,6 +712,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._a22_reads.clear()
             self._last_accepted_manual_generation.clear()
             self._sensor_states.clear()
+            self._sample_times.clear()
             self._thing_to_device_id.clear()
             self._channel_topic_to_device_id.clear()
             self._last_shadow_refresh_request_at.clear()
@@ -933,7 +951,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 continue
             baseline = pending.baseline[path]
             if reported_change:
-                pending.reports[path] = _ReportedFieldProvenance(version, timestamp)
+                pending.reports[path] = ReportStamp(version, timestamp)
             if value != pending.expected[path]:
                 pending.confirmed.discard(path)
                 pending.reports.pop(path, None)
@@ -959,8 +977,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     def _a22_recovered_get(
         self, key: tuple[str, str, tuple[str, ...]], value: object,
-        previously_reported: object, incoming: _ReportedFieldProvenance,
-        last: _ReportedFieldProvenance | None, topic: str, *, correlated_read: bool,
+        previously_reported: object, incoming: ReportStamp,
+        last: ReportStamp | None, topic: str, *, correlated_read: bool,
     ) -> bool:
         """Restore read authority from a current unchanged GET, never command confirmation.
 
@@ -1001,7 +1019,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
     ) -> str:
         group = self._a22_pending_key(device_id, port, field)
         previous = self._a22_pending.get(group)
-        baseline: dict[tuple[str, ...], _ReportedFieldProvenance] = {}
+        baseline: dict[tuple[str, ...], ReportStamp] = {}
         confirmed: set[tuple[str, ...]] = set()
         reported = self._a22_reported.get((device_id, port), {})
         already_reported = True
@@ -1221,7 +1239,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     )
                     timestamp_raw = parent_meta.get("timestamp") if isinstance(parent_meta, dict) else None
                 timestamp = timestamp_raw if type(timestamp_raw) is int and timestamp_raw >= 0 else None
-                incoming = _ReportedFieldProvenance(version, timestamp)
+                incoming = ReportStamp(version, timestamp)
                 key = (device_id, port, path)
                 last = self._a22_last.get(key)
                 previously_reported: object = current
@@ -1229,7 +1247,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     previously_reported = (
                         previously_reported.get(part) if isinstance(previously_reported, dict) else None
                     )
-                if not (_reported_field_is_fresh(last, incoming, topic) or self._a22_recovered_get(
+                if not (is_fresh(last, incoming, topic) or self._a22_recovered_get(
                     key, leaf, previously_reported, incoming, last, topic, correlated_read=correlated_read,
                 )):
                     continue
@@ -1240,7 +1258,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     if isinstance(nested, dict):
                         nested[path[1]] = deepcopy(leaf)
                 # Preserve the last known timestamp when a newer report omits metadata.
-                self._a22_last[key] = _ReportedFieldProvenance(
+                self._a22_last[key] = ReportStamp(
                     version if version is not None else last.version if last else None,
                     timestamp if timestamp is not None else last.timestamp if last else None,
                 )
@@ -1265,7 +1283,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         stamp = metadata.get("timestamp") if isinstance(metadata, dict) else None
         timestamp = stamp if type(stamp) is int and stamp >= 0 else None
         return all(
-            _reported_field_is_fresh(last, _ReportedFieldProvenance(version, timestamp), topic)
+            is_fresh(last, ReportStamp(version, timestamp), topic)
             for (known_device, known_port, path), last in self._a22_last.items()
             if (known_device, known_port) == (device_id, port)
             and (prefix is None or path[0] == prefix)
@@ -1376,7 +1394,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             raise
 
     def _accept_manual_fact(
-        self, key: tuple[str, str, str], value: int | None, provenance: _ReportedFieldProvenance,
+        self, key: tuple[str, str, str], value: int | None, provenance: ReportStamp,
     ) -> None:
         device_id, channel, field = key
         self._confirmed_manual_facts.setdefault((device_id, channel), {})[field] = value
@@ -1639,7 +1657,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 and version < light_provenance.version
             ):
                 for raw_field in tuple(projected):
-                    if raw_field != "cycle" and not (program_modes and raw_field == "mode"):
+                    if (raw_field not in ("cycle", "spectrum", "in_plan")
+                            and not (program_modes and raw_field == "mode")):
                         cast("dict[str, object]", projected).pop(raw_field)
             fields: tuple[_Field, ...] = (
                 ("level", "mode", "manual_level") if channel == "dFan"
@@ -1689,7 +1708,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         cast("dict[str, object]", projected).pop("manual_level", None)
                     continue
                 # Missing metadata cannot erase previously known leaf ordering.
-                accepted = _ReportedFieldProvenance(
+                accepted = ReportStamp(
                     version if version is not None else last.version if last else None,
                     timestamp if timestamp is not None else last.timestamp if last else None,
                 )
@@ -1725,12 +1744,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             stamp = raw_stamp if type(raw_stamp) is int and raw_stamp >= 0 else None
             key = (device_id, channel, f"cycle.{leaf}")
             last = self._reported_fields.get(key)
-            incoming = _ReportedFieldProvenance(version, stamp)
-            if not _reported_field_is_fresh(last, incoming, topic):
+            incoming = ReportStamp(version, stamp)
+            if not is_fresh(last, incoming, topic):
                 del updates[leaf]
                 continue
             # Missing metadata must not erase earlier leaf ordering evidence.
-            self._reported_fields[key] = _ReportedFieldProvenance(
+            self._reported_fields[key] = ReportStamp(
                 version if version is not None else last.version if last else None,
                 stamp if stamp is not None else last.timestamp if last else None,
             )
@@ -1760,8 +1779,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         raw_timestamp = field.get("timestamp") if isinstance(field, dict) else None
         timestamp = raw_timestamp if type(raw_timestamp) is int and raw_timestamp >= 0 else None
         previous = self._e25_selection_provenance.get(device_id)
-        incoming = _ReportedFieldProvenance(version, timestamp)
-        if not _reported_field_is_fresh(previous, incoming, topic, version_breaks_timestamp_ties=True):
+        incoming = ReportStamp(version, timestamp)
+        if not is_fresh(previous, incoming, topic, version_breaks_timestamp_ties=True):
             return
         selection = reported["ctrlTyp"]
         self._e25_selection_provenance[device_id] = incoming
@@ -1777,15 +1796,17 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         affected = previous_terminals ^ self.selected_controls(device_id)
         for channel in affected:
             self._shadow_states.get(device_id, {}).pop(channel, None)
+            if previous_selection is not None:
+                self._shadow_reports[device_id].invalidate(channel, version)
             self._confirmed_manual_facts.pop((device_id, channel), None)
             level_key = (device_id, channel, "level")
             level = self._reported_fields.get(level_key)
             if level is not None and version is not None and (level.version is None or version > level.version):
-                self._reported_fields[level_key] = _ReportedFieldProvenance(version, level.timestamp)
+                self._reported_fields[level_key] = ReportStamp(version, level.timestamp)
             for fact in ("mode", "inPlan"):
                 key = (device_id, channel, fact)
                 last = self._manual_fact_provenance.get(key)
-                self._manual_fact_provenance[key] = _ReportedFieldProvenance(
+                self._manual_fact_provenance[key] = ReportStamp(
                     max((v for v in (version, last.version if last else None) if v is not None), default=None),
                     max((t for t in (mode_timestamp_floor, last.timestamp if last else None) if t is not None),
                         default=None),
@@ -1819,6 +1840,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         """Run strict API -> AWS -> MQTT bootstrap order."""
         self._logger.info("Starting Vivosun coordinator bootstrap")
         self._tokens = await self._api.login(self._email, self._password)
+        self._renewal_required = False
         all_devices = await self._api.get_devices(self._tokens)
         self._all_devices = list(all_devices)
         self._capture_devices = list({device.client_id: device for device in self._api.capture_devices}.values())
@@ -1838,10 +1860,21 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
     async def _async_garden_tick(self, _now: datetime) -> None:
         """Re-evaluate stage labels and refresh gardens independently of account inventory."""
-        if not self._shutdown_event.is_set() and self._garden_inventory is not None:
-            self._notify_shadow_changed()
-            for garden in self._garden_inventory.gardens:
-                self._queue_garden_read(garden.scene_id, periodic=True)
+        if self._shutdown_event.is_set():
+            return
+        self._notify_shadow_changed()
+        if (self._garden_inventory is not None and not self._budget.retry_after
+                and self.hass.loop.time() >= self._next_plan_poll):
+            for scene_id in self._oldest_gardens(self._garden_inventory):
+                if self._queue_garden_read(scene_id, periodic=True):
+                    self._next_plan_poll = self.hass.loop.time() + _GARDEN_READ_INTERVAL.total_seconds()
+                    break
+
+    def _oldest_gardens(self, inventory: GardenInventory) -> list[int]:
+        return sorted(
+            (g.scene_id for g in inventory.gardens),
+            key=lambda key: self._garden_read_last_attempt.get(key, datetime.min.replace(tzinfo=UTC)),
+        )
 
 
     def _queue_garden_read(self, scene_id: int, *, periodic: bool = False) -> asyncio.Task[None] | None:
@@ -1883,6 +1916,13 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 # event while queued does not cause an unnecessary extra read.
                 generation = self._inventory_generation
                 version = self._garden_read_versions.get(scene_id, 0)
+                if scene_id in self._plan_events:
+                    self._plan_events.discard(scene_id)
+                    if not self._budget.admit_plan_event():
+                        previous = self._garden_reads.get(scene_id)
+                        self._garden_reads[scene_id] = GardenPlanRead(previous.plans if previous else None, "stale")
+                        self._notify_shadow_changed()
+                        return
                 self._garden_read_last_attempt[scene_id] = datetime.now(tz=UTC)
                 try:
                     plans = await self._authenticated_read(lambda auth: self._api.get_garden_plans(auth, scene_id))
@@ -1890,6 +1930,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         raise VivosunResponseError("Garden plan identity mismatch")
                 except asyncio.CancelledError:
                     raise
+                except VivosunRateLimitError:
+                    plans = None
                 except Exception as error:
                     self._logger.warning(
                         "Garden recipe read unavailable (%s); keeping last valid result",
@@ -1937,6 +1979,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if (not force and self._inventory_last_attempt is not None
                 and now - self._inventory_last_attempt < _INVENTORY_REFRESH_INTERVAL):
             return
+        if self._budget.retry_after:
+            self._stale_garden_reads()
+            return
         self._inventory_last_attempt = now
         self._inventory_generation += 1
         generation = self._inventory_generation
@@ -1953,7 +1998,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 if not self._inventory_is_current(generation):
                     return
                 await self._accept_inventory(inventory, devices, generation, capture_devices=capture_devices)
-            if self._inventory_is_current(generation):
+            if self._inventory_is_current(generation) and (initial_devices is not None or force):
                 await self._refresh_garden_plans(inventory, generation, wait=wait_for_plans)
         except asyncio.CancelledError:
             # A cancelled read has no successful outcome. Do not leave its
@@ -1964,9 +2009,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         self._garden_reads[scene_id] = GardenPlanRead(read.plans, "stale")
                 self._notify_shadow_changed()
             raise
-        except Exception:
+        except Exception as err:
             # An optional account listing cannot break existing MQTT controls or camera-only accounts.
-            self._logger.warning("Garden inventory refresh unavailable; keeping last verified links")
+            if not isinstance(err, VivosunRateLimitError):
+                self._logger.warning("Garden inventory refresh unavailable; keeping last verified links")
             # A superseded inventory may still be awaiting MQTT handoff under
             # the apply lock. Do not block failure handling behind that I/O.
             if self._inventory_is_current(generation):
@@ -1988,8 +2034,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         tasks: dict[int, asyncio.Task[None]] = {}
         started: dict[int, asyncio.Task[None]] = {}
         versions: dict[int, int] = {}
-        for garden in inventory.gardens:
-            scene_id = garden.scene_id
+        gardens = self._oldest_gardens(inventory)
+        refreshing = False
+        for scene_id in gardens if wait else gardens[:3]:
+            if (read := self._garden_reads.get(scene_id)) and read.status == "current":
+                self._garden_reads[scene_id] = GardenPlanRead(read.plans, "refreshing")
+                refreshing = True
             prior = self._garden_read_tasks.get(scene_id)
             task = self._queue_garden_read(scene_id)
             if task is None:
@@ -1998,6 +2048,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             versions[scene_id] = self._garden_read_versions[scene_id]
             if prior is None or prior.done():
                 started[scene_id] = task
+        if refreshing:
+            self.async_update_listeners()
         if not wait:
             return
         try:
@@ -2075,16 +2127,18 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 task.cancel()
                 self._garden_read_tasks.pop(scene_id, None)
                 self._garden_read_versions.pop(scene_id, None)
+                self._plan_events.discard(scene_id)
                 self._garden_read_last_attempt.pop(scene_id, None)
-        for scene_id, read in tuple(self._garden_reads.items()):
+        for scene_id in tuple(self._garden_reads):
             if scene_id not in listed:
                 self._garden_reads.pop(scene_id)
-            elif read.status == "current":
-                self._garden_reads[scene_id] = GardenPlanRead(
-                    read.plans, "refreshing",
-                )
         listed_devices = {device.device_id: device for device in physical}
         for previous in self._devices:
+            replacement = listed_devices.get(previous.device_id)
+            if replacement and replacement.mqtt_route != previous.mqtt_route:
+                self._point_polls.pop(previous.device_id, None)
+                self._sample_times.pop(previous.device_id, None)
+                self._sensor_states.pop(previous.device_id, None)
             if previous.model_token == MODEL_THB1:
                 current = listed_devices.get(previous.device_id)
                 if (current is None or current.model_token != MODEL_THB1
@@ -2096,6 +2150,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         for device_id in tuple(self._physical_sample_versions):
             if device_id not in physical_devices:
                 self._physical_sample_versions.pop(device_id, None)
+                self._point_polls.pop(device_id, None)
         self._camera_devices = list(cameras.values())
         self._build_topic_maps()
         for device_id, old_thing in changed_things.items():
@@ -2156,6 +2211,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         _discard_device_entries(self._manual_fact_provenance, device_id)
         self._manual_fact_recovery.pop(device_id, None)
         self._x42_reports.pop(device_id, None)
+        self._shadow_reports.pop(device_id, None)
         _discard_device_entries(self._a22_reported, device_id)
         _discard_device_entries(self._a22_last, device_id)
         for fields in (self._has_reported_fields, self._locally_commanded_fields):
@@ -2185,15 +2241,63 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             clients.add(route.thing)
             prefixes.add(route.channel_prefix)
 
-    async def _refresh_point_log(self) -> None:
-        """Refresh climate telemetry from the REST point-log endpoint for all devices."""
+    @staticmethod
+    def _poll_interval(device: DeviceInfo, end_time: int = 0, sample: dict[str, int | None] | None = None) -> int:
+        expiry = _OUTPUT_MAX_AGE_SECONDS if device.model_token in OUTPUT_KEYS else _POINT_LOG_WINDOW_SECONDS
+        interval = expiry - _POLL_HEADROOM
+        if sample:
+            for key, ttl in (("sample_time", _POINT_LOG_WINDOW_SECONDS), ("output_time", _OUTPUT_MAX_AGE_SECONDS)):
+                stamp = sample.get(key)
+                if type(stamp) is int and end_time - ttl < stamp <= end_time:
+                    interval = min(interval, max(_MIN_POINT_INTERVAL, stamp + ttl - end_time - 2 * _POLL_TICK))
+        return interval
+
+    def _interrupt_sample(self, device_id: str, key: str) -> None:
+        times = self._sample_times.get(device_id, {})
+        previous = times.get(key)
+        if previous is not None and previous.source == "rest":
+            times[key] = _SampleTime(previous.stamp, "rest", interrupted=True)
+        elif previous is None or previous.source == "receipt":
+            self._sensor_states.get(device_id, {}).pop(key, None)
+
+    async def _refresh_point_log(self, *, limit: int | None = None, scheduled: bool = False) -> None:
         if self._tokens is None:
             return
 
-        for device in self._devices:
+        pending = [
+            device for device in self._devices if device.supports_point_log
+            and device in self._all_devices and not self._live_complete(device)
+        ]
+        for device in pending:
+            self._point_polls.setdefault(device.device_id, _PointPoll(float("-inf"), self._poll_interval(device)))
+        pending.sort(key=lambda d: (
+            self._point_polls[d.device_id].due, self._point_polls[d.device_id].interval, d.mqtt_route is not None,
+        ))
+        self._budget.set_fallback_demand({
+            device.device_id: ceil(3600 / self._point_polls[device.device_id].interval) for device in pending
+        })
+        now = self.hass.loop.time()
+        if scheduled:
+            due = self._point_polls[pending[0].device_id].due if pending else now + 60
+            if self._next_point_poll > now + _POLL_TICK and not self._budget.poll_delay():
+                self._next_point_poll = now
+            due = max(due, self._next_point_poll)
+            self.update_interval = timedelta(seconds=max(_POLL_TICK, min(60, due - now)))
+            if now < due:
+                return
+
+        attempted = 0
+        for device in pending:
+            if self._budget.retry_after or (limit is not None and attempted >= limit):
+                break
             thb = device.model_token == MODEL_THB1
-            if not device.supports_point_log or (thb and device not in self._all_devices):
+            if (not device.supports_point_log or device not in self._all_devices
+                    or self._live_complete(device)):
                 continue
+            attempted += 1
+            started = self.hass.loop.time()
+            interval = self._poll_interval(device)
+            self._point_polls[device.device_id] = _PointPoll(started + interval, interval)
             end_time = int(datetime.now(tz=UTC).timestamp())
             start_time = end_time - _POINT_LOG_WINDOW_SECONDS
             generation = self._inventory_generation
@@ -2205,38 +2309,62 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 )
                 if not self._physical_poll_is_current(device, generation, version):
                     continue
-                if device.device_type == "vseed":
-                    self._sensor_states.setdefault(device.device_id, {}).update(
-                        {key: point_log.get(key) for key in POINT_LOG_KEYS}
-                    )
-                elif thb:
+                interval = self._poll_interval(device, end_time, point_log)
+                self._point_polls[device.device_id] = _PointPoll(started + interval, interval)
+                if thb:
                     previous = self._sensor_states.get(device.device_id, {}).get("sample_time")
                     stamp = point_log.get("sample_time")
-                    if type(previous) is int and type(stamp) is int and start_time <= stamp < previous <= end_time:
+                    if type(previous) is int and type(stamp) is int and start_time <= stamp <= previous <= end_time:
                         continue
                     self._sensor_states[device.device_id] = dict(
                         normalize_climate(device.model_token, point_log, transport="rest")
                     )
                 else:
-                    values = normalize_climate(device.model_token, point_log, transport="rest")
+                    sampled = point_log.get("sample_time", end_time)
+                    if type(sampled) is not int or not start_time <= sampled <= end_time:
+                        continue
+                    values = (
+                        {key: point_log.get(key) for key in POINT_LOG_KEYS} if device.device_type == "vseed"
+                        else normalize_climate(device.model_token, point_log, transport="rest")
+                    )
+                    values.pop("sample_time", None)
                     readings = self._sensor_states.setdefault(device.device_id, {})
+                    times = self._sample_times.setdefault(device.device_id, {})
                     if output_key := OUTPUT_KEYS.get(device.model_token):
-                        stamp = values.get("output_time")
-                        previous = readings.get("output_time")
-                        if type(stamp) is not int:
-                            values.pop("output_time", None)
-                            values[output_key] = None
-                        elif type(previous) is int and start_time <= stamp < previous <= end_time:
-                            continue
-                    readings.update(values)
+                        stamp = values.pop("output_time", None)
+                        level = values.pop(output_key, None)
+                        if type(stamp) is not int or not start_time <= stamp <= end_time:
+                            stamp = point_log.get("sample_time")
+                            level = None
+                        if stamp is None:
+                            self._interrupt_sample(device.device_id, output_key)
+                        elif (output := _SampleTime(stamp, "rest")).supersedes(
+                            times.get(output_key), unchanged=readings.get(output_key) == level,
+                        ):
+                            readings[output_key] = level
+                            readings["output_time"] = stamp
+                            times[output_key] = output
+                    if (device.device_type == "vseed" and "sample_time" not in point_log
+                            and all(value is None for value in values.values())):
+                        for key in values:
+                            self._interrupt_sample(device.device_id, key)
+                        continue
+                    incoming = _SampleTime(sampled, "rest" if "sample_time" in point_log else "receipt")
+                    for key, value in values.items():
+                        if incoming.supersedes(times.get(key), unchanged=readings.get(key) == value):
+                            readings[key] = value
+                            times[key] = incoming
+            except VivosunRateLimitError:
+                break
             except Exception as err:
                 if self._physical_poll_is_current(device, generation, version):
                     if thb:
                         self._sensor_states.pop(device.device_id, None)
                     elif output_key := OUTPUT_KEYS.get(device.model_token):
-                        self._sensor_states.get(device.device_id, {}).pop(output_key, None)
-                if not isinstance(err, VivosunResponseError):
-                    self._logger.debug("Failed to fetch point log for device %s", device.name, exc_info=True)
+                        self._interrupt_sample(device.device_id, output_key)
+                self._logger.debug("Point log unavailable (%s)", _garden_read_failure_category(err))
+        if attempted:
+            self._next_point_poll = self.hass.loop.time() + max(_POLL_TICK, self._budget.poll_delay())
 
     def _select_devices(self, devices: list[DeviceInfo]) -> tuple[list[DeviceInfo], list[DeviceInfo]]:
         physical = sorted((device for device in devices if device.device_type != "camera"),
@@ -2253,6 +2381,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._channel_topic_to_device_id[TOPIC_CHANNEL_APP.format(topic_prefix=route.channel_prefix)] = (
                 device.device_id
             )
+            if device.device_type == "controller":
+                self._channel_topic_to_device_id[TOPIC_DATA_LOG.format(topic_prefix=route.channel_prefix)] = (
+                    device.device_id
+                )
 
     async def _connect_mqtt(self) -> None:
         """Establish MQTT session and subscribe topics for all devices."""
@@ -2291,6 +2423,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._mqtt_client = mqtt_client
         self._route_owners[route] = primary.device_id
         self._subscribed_routes.add(route)
+        if primary.device_type == "controller":
+            await self._subscribe_telemetry(mqtt_client, route)
 
         # Subscribe additional devices beyond the primary
         for device, device_route in self._routed_devices(self._devices):
@@ -2321,6 +2455,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if mqtt_client is not self._mqtt_client or not mqtt_client.is_connected:
                 return
             await self._async_request_shadow_refresh(device.device_id)
+
+    async def _subscribe_telemetry(self, mqtt_client: MQTTClient, route: MqttRoute) -> None:
+        try:
+            await mqtt_client.subscribe([(TOPIC_DATA_LOG.format(topic_prefix=route.channel_prefix), 1)])
+        except (MQTTError, TimeoutError):
+            self._logger.debug("Live telemetry unavailable, retaining REST fallback")
 
     def _validate_route_owner(self, device_id: str, route: MqttRoute) -> None:
         if any(owner != device_id and (
@@ -2362,6 +2502,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 await mqtt_client.subscribe([(TOPIC_SHADOW_UPDATE_REJECTED.format(thing=route.thing), 1)])
             except (MQTTError, TimeoutError):
                 self._logger.warning("Cloud command rejection subscription unavailable; timeout remains active")
+        if device.device_type == "controller" and still_current():
+            await self._subscribe_telemetry(mqtt_client, route)
         if track and still_current():
             self._subscribed_routes.add(route)
 
@@ -2547,22 +2689,29 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         response_token = document.get("clientToken")
                         if topic.endswith("/update/accepted") and isinstance(response_token, str):
                             self._forget_confirmed_receipt(device_id, response_token)
+                    plan = self._shadow_reports[device_id].reconcile(
+                        self._shadow_states.setdefault(device_id, {}), parsed_shadow, reported, body, topic,
+                        ordered_control=controls[0] if controls else None,
+                        ordered_ports=device.model_token == MODEL_A22, ordered_connection=is_x42(device),
+                    )
                     self._merge_shadow_state(device_id, parsed_shadow)
                     if device and device.model_token == MODEL_A22:
                         self._shadow_states.setdefault(device_id, {})["ports"] = {
                             port: deepcopy(raw) for (owner, port), raw in self._a22_reported.items()
                             if owner == device_id
                         }
-                    reported = extract_shadow_reported(document)
-                    plan = reported.get("plan") if isinstance(reported, dict) else None
                     if isinstance(plan, dict):
-                        signature = json.dumps(plan, sort_keys=True)
+                        signature = json.dumps(plan, sort_keys=True) if plan else None
                         if self._reported_plan_signatures.get(device_id) != signature:
-                            self._reported_plan_signatures[device_id] = signature
+                            if signature is None:
+                                self._reported_plan_signatures.pop(device_id, None)
+                            else:
+                                self._reported_plan_signatures[device_id] = signature
                             inventory = self._garden_inventory
                             if inventory is not None:
                                 for garden in inventory.gardens:
                                     if any(member.device_id == device_id for member in garden.members):
+                                        self._plan_events.add(garden.scene_id)
                                         self._queue_garden_read(garden.scene_id)
                                         break
                         self._queue_support_stage_reads(plan)
@@ -2571,9 +2720,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     updated = True
                 elif topic.endswith("/update/delta"):
                     self._parse_json_object(payload)
-            # Channel topics: {topic_prefix}/channel/app
-            elif "/channel/app" in topic:
-                self._merge_sensor_state(device_id, parse_channel_sensor_payload(payload))
+            elif topic.endswith("/data-log/status"):
+                sample = parse_data_log(
+                    self._parse_json_object(payload), device_id, int(datetime.now(tz=UTC).timestamp()),
+                )
+                if sample is not None:
+                    updated = self._merge_sensor_state(device_id, sample[1], sample[0])
+            elif topic.endswith("/channel/app") and (readings := parse_channel_sensor_payload(payload)):
+                self._merge_sensor_state(device_id, readings)
                 self._set_shadow_connection_state(device_id, True)
                 updated = True
         except ShadowParseError:
@@ -2788,7 +2942,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         try:
             await self._async_start_support_capture_probe()
             # Bootstrap fetched point-log data before capture was enabled.
-            await self._refresh_point_log()
+            await self._refresh_point_log(limit=2)
         except asyncio.CancelledError:
             await self._disconnect_support_capture_probe_client()
             raise
@@ -3154,12 +3308,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 continue
             entry = (device.device_id, key)
             previous = self._e42ap_reported.get(entry)
-            provenance = previous[1] if previous else _ReportedFieldProvenance(None, None)
+            provenance = previous[1] if previous else ReportStamp(None, None)
             leaf = metadata.get(key) if isinstance(metadata, dict) else None
             raw_stamp = leaf.get("timestamp") if isinstance(leaf, dict) else None
             stamp = raw_stamp if type(raw_stamp) is int and 0 < raw_stamp <= now else None
-            incoming = _ReportedFieldProvenance(version, stamp)
-            if not _reported_field_is_fresh(
+            incoming = ReportStamp(version, stamp)
+            if not is_fresh(
                 previous[1] if previous else None, incoming, topic, version_breaks_timestamp_ties=True,
             ):
                 continue
@@ -3169,7 +3323,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 value = None
             if key in S04_REPORTED_KEYS and stamp is None:
                 value = None
-            self._e42ap_reported[entry] = (value, _ReportedFieldProvenance(
+            self._e42ap_reported[entry] = (value, ReportStamp(
                 version if version is not None else provenance.version,
                 stamp if stamp is not None else provenance.timestamp,
             ))
@@ -3206,14 +3360,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             leaf = leaf.get(part) if isinstance(leaf, dict) else None
         raw_timestamp = leaf.get("timestamp") if isinstance(leaf, dict) else None
         timestamp = raw_timestamp if type(raw_timestamp) is int and raw_timestamp >= 0 else None
-        incoming = _ReportedFieldProvenance(version=version, timestamp=timestamp)
+        incoming = ReportStamp(version=version, timestamp=timestamp)
         previous = self._spectrum_report_provenance.get(device_id)
-        if not _reported_field_is_fresh(previous, incoming, topic):
+        if not is_fresh(previous, incoming, topic):
             return
         self._confirmed_spectrum[device_id] = (
             raw_value if type(raw_value) is int and raw_value != SENSOR_UNAVAILABLE_SENTINEL else None
         )
-        self._spectrum_report_provenance[device_id] = _ReportedFieldProvenance(
+        self._spectrum_report_provenance[device_id] = ReportStamp(
             version=version,
             timestamp=timestamp if timestamp is not None else previous.timestamp if previous else None,
         )
@@ -3270,7 +3424,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 raw_time = leaf.get("timestamp") if isinstance(leaf, dict) else None
                 timestamp = raw_time if type(raw_time) is int and raw_time >= 0 else None
                 provenance_key = (device_id, channel, field)
-                incoming = _ReportedFieldProvenance(version=version, timestamp=timestamp)
+                incoming = ReportStamp(version=version, timestamp=timestamp)
                 previous = self._manual_fact_provenance.get(provenance_key)
                 if (
                     (recovering or x42) and facts.get(field) is None and topic.endswith("/update/documents")
@@ -3278,7 +3432,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     and not _documents_changed_leaf(document, channel, (field,), raw_value, timestamp)
                 ):
                     continue
-                if not _reported_field_is_fresh(previous, incoming, topic) and not (
+                if not is_fresh(previous, incoming, topic) and not (
                     facts.get(field) is None and previous is not None
                     and (current_read or (x42 and topic.endswith("/get/accepted"))
                          or (e25_terminals is not None and version is not None
@@ -3296,7 +3450,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     value = raw_value
                 else:
                     value = None
-                self._accept_manual_fact(provenance_key, value, _ReportedFieldProvenance(
+                self._accept_manual_fact(provenance_key, value, ReportStamp(
                     version if version is not None else previous.version if previous else None,
                     timestamp if timestamp is not None else previous.timestamp if previous else None,
                 ))
@@ -3351,7 +3505,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     max(previous.timestamp, timestamp)
                     if previous.timestamp is not None and timestamp is not None else None
                 )
-            reports.invalidated[path] = _ReportedFieldProvenance(version, timestamp)
+            reports.invalidated[path] = ReportStamp(version, timestamp)
 
         def accept(path: Path) -> None:
             raw = field_value(reported, path)
@@ -3362,7 +3516,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 raw = None
             timestamp = leaf_timestamp(path)
             prior = reports.provenance.get(path)
-            incoming = _ReportedFieldProvenance(version, timestamp)
+            incoming = ReportStamp(version, timestamp)
             boundary = reports.invalidated.get(path)
             if boundary is not None:
                 if not present:
@@ -3382,14 +3536,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             restore = full_read and path not in values and prior is not None and (
                 prior.version is None or version >= prior.version
             ) and (prior.timestamp is None or timestamp is None or timestamp >= prior.timestamp)
-            if not restore and not _reported_field_is_fresh(prior, incoming, topic):
+            if not restore and not is_fresh(prior, incoming, topic):
                 return
             value = reported_int(raw)
             setting = WRITE_SETTINGS.get(path)
             values[path] = value if setting is None or setting.decode(value) is not None else None
             if path == ("tUnit",) or path[0] == "ble":
                 identity[path] = values[path]
-            reports.provenance[path] = _ReportedFieldProvenance(
+            reports.provenance[path] = ReportStamp(
                 version, timestamp if timestamp is not None else prior.timestamp if prior else None,
             )
             reports.invalidated.pop(path, None)
@@ -3478,15 +3632,15 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         or _documents_changed_leaf(document, "aiMode", (), raw, stamp))
         key = (device_id, "controller", "aiMode")
         prior = self._manual_fact_provenance.get(key)
-        incoming = _ReportedFieldProvenance(version, stamp)
-        fresh = _reported_field_is_fresh(prior, incoming, topic, version_breaks_timestamp_ties=True)
+        incoming = ReportStamp(version, stamp)
+        fresh = is_fresh(prior, incoming, topic, version_breaks_timestamp_ties=True)
         restore = full_read and prior is not None and facts.get("aiMode") is None and (
             (prior.version is None or version >= prior.version)
             and (prior.timestamp is None or stamp is None or stamp >= prior.timestamp)
         )
         if disconnected or ((full_read or explicit) and (fresh or restore)):
             facts["aiMode"] = raw if type(raw) is int and raw in (0, 1) and not disconnected else None
-            self._manual_fact_provenance[key] = _ReportedFieldProvenance(
+            self._manual_fact_provenance[key] = ReportStamp(
                 version, max((t for t in (stamp, prior.timestamp if prior else None) if t is not None), default=None),
             )
         if disconnected:
@@ -3500,11 +3654,40 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 self._clear_pending_field(field, pending.token, notify=False)
         return False
 
-    def _merge_sensor_state(self, device_id: str, state: ChannelSensorState) -> None:
+    def live_sensor_keys(self, device_id: str) -> set[str]:
+        if not self.is_mqtt_connected:
+            return set()
+        cutoff = int(datetime.now(tz=UTC).timestamp()) - 180
+        readings = self._sensor_states.get(device_id, {})
+        return {
+            key for key, sample in self._sample_times.get(device_id, {}).items()
+            if sample.source == "live" and sample.stamp >= cutoff and readings.get(key) is not None
+        }
+
+    def _live_complete(self, device: DeviceInfo) -> bool:
+        live = self.live_sensor_keys(device.device_id)
+        if not live or device.model_token == MODEL_VGROW:
+            return False
+        required = normalize_climate(
+            device.model_token, dict.fromkeys(sensor_keys(device.device_type, device.model_token), 1), transport="mqtt",
+        )
+        return bool(required) and required.keys() <= live
+
+    def _merge_sensor_state(self, device_id: str, state: ChannelSensorState, stamp: int | None = None) -> bool:
         device = self.get_device(device_id)
-        if device is not None:
-            values = normalize_climate(device.model_token, cast("dict[str, int | None]", state), transport="mqtt")
-            self._sensor_states.setdefault(device_id, {}).update(values)
+        if device is None or not state:
+            return False
+        values = normalize_climate(device.model_token, cast("dict[str, int | None]", state), transport="mqtt")
+        times = self._sample_times.setdefault(device_id, {})
+        now = int(datetime.now(tz=UTC).timestamp())
+        incoming = (_SampleTime(min(stamp, now), "live", reported=stamp) if stamp is not None
+                    else _SampleTime(now, "receipt"))
+        values = {k: v for k, v in values.items() if incoming.supersedes(times.get(k))}
+        if not values:
+            return False
+        times.update(dict.fromkeys(values, incoming))
+        self._sensor_states.setdefault(device_id, {}).update(values)
+        return True
 
     def _set_shadow_connection_state(self, device_id: str, connected: bool) -> None:
         device_shadow = self._shadow_states.setdefault(device_id, {})
@@ -3515,6 +3698,10 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         devices_map: dict[str, object] = {d.device_id: d for d in self._devices}
         sensors = deepcopy(self._sensor_states)
         now = int(datetime.now(tz=UTC).timestamp())
+        for owner, times in self._sample_times.items():
+            for key, measured in times.items():
+                if measured.interrupted or not now - _POINT_LOG_WINDOW_SECONDS <= measured.stamp <= now:
+                    sensors.get(owner, {}).pop(key, None)
         for device in self._devices:
             if device.model_token == MODEL_THB1:
                 stamp = sensors.get(device.device_id, {}).get("sample_time")
@@ -3696,7 +3883,6 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     continue
 
                 if await self._attempt_reconnect():
-                    await self._refresh_point_log()
                     backoff = _RECONNECT_BACKOFF_INITIAL
                     self.async_set_updated_data(self._build_state_snapshot())
                     continue
@@ -3760,10 +3946,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if self._shutdown_event.is_set():
                 raise VivosunAuthError("Coordinator is shutting down")
             if self._tokens is expired or self._tokens is None:
+                self._renewal_required = True
                 tokens = await self._api.login(self._email, self._password)
                 if self._shutdown_event.is_set():
                     raise VivosunAuthError("Coordinator is shutting down")
                 self._tokens = tokens
+                self._renewal_required = False
             return self._tokens
 
     async def _authenticated_read(self, read: Callable[[AuthTokens], Awaitable[_ReadResult]]) -> _ReadResult:
@@ -3771,6 +3959,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         tokens = self._tokens
         if tokens is None:
             raise VivosunAuthError("Coordinator is not authenticated")
+        if self._renewal_required:
+            tokens = await self._renew_tokens(tokens)
         try:
             return await read(tokens)
         except VivosunAuthError:

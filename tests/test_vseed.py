@@ -92,13 +92,16 @@ def test_vseed_scene_less_point_log_filters_and_uses_newest_sample() -> None:
         {"time": 9999, "rTemp": 9900},
     ]
     assert parse_point_log(rows, now=1020) == {
+        "sample_time": 1010,
         "rTemp": 2550, "hTemp": 4162, "pTemp": 2400, "pHumi": None, "pVpd": 135, "rssi": -60,
     }
 
 
 def test_vseed_point_log_never_invents_missing_values() -> None:
     missing = {"rTemp": None, "hTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None}
-    assert parse_point_log([{"time": 100, "rTemp": -6666, "pHumi": 10100}], now=100) == missing
+    assert parse_point_log([{"time": 100, "rTemp": -6666, "pHumi": 10100}], now=130) == {
+        **missing, "sample_time": 100,
+    }
     assert parse_point_log([{"rTemp": 2100}], now=100) == missing
     assert parse_point_log([], now=100) == missing
 
@@ -299,10 +302,11 @@ async def test_real_api_coordinator_poll_invalidates_only_vseed_readings(hass: H
     timestamp = int(datetime.now(tz=UTC).timestamp())
     api._request_json = AsyncMock(side_effect=[  # type: ignore[method-assign]
         {"iotDataLogList": [
-            {"time": timestamp, "rTemp": 2500, "hTemp": 3482, "pTemp": 2300, "pHumi": 7000, "pVpd": 120},
+            {"time": timestamp - 2, "rTemp": 2500, "hTemp": 3482, "pTemp": 2300, "pHumi": 7000, "pVpd": 120},
         ]},
-        {"iotDataLogList": [{"time": timestamp, "rTemp": -6666, "hTemp": -6666, "pTemp": 2400, "pVpd": -6666}]},
+        {"iotDataLogList": [{"time": timestamp - 1, "rTemp": -6666, "hTemp": -6666, "pTemp": 2400, "pVpd": -6666}]},
         {"iotDataLogList": []},
+        {"iotDataLogList": [{"time": timestamp, "pTemp": 2450}]},
     ])
     coordinator._api = api
     entry = MagicMock(options={})
@@ -327,6 +331,8 @@ async def test_real_api_coordinator_poll_invalidates_only_vseed_readings(hass: H
     }
     await coordinator._refresh_point_log()
     assert all(value is None for value in values().values())
+    await coordinator._refresh_point_log()
+    assert values()["seed_dome_temperature"] == 24.5
     assert coordinator._sensor_states["other-device"] == {"inTemp": 2100}
 
 

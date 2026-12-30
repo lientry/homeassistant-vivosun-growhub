@@ -15,6 +15,12 @@ class VivosunApiError(VivosunGrowhubError):
     """Base error for Vivosun REST API failures."""
 
 
+class VivosunRateLimitError(VivosunApiError):
+    def __init__(self, message: str, *, retry_header: str | None = None) -> None:
+        super().__init__(message)
+        self.retry_header = retry_header
+
+
 class VivosunAuthError(VivosunApiError):
     """Raised when credentials or tokens are invalid/expired."""
 

@@ -8,6 +8,7 @@ import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, ClassVar, cast
+from unittest.mock import patch
 
 import pytest
 from homeassistant.components.climate.const import HVACAction, HVACMode
@@ -38,6 +39,7 @@ from custom_components.vivosun_growhub.diagnostics import async_get_config_entry
 from custom_components.vivosun_growhub.exceptions import (
     VivosunAuthError,
     VivosunConnectionError,
+    VivosunRateLimitError,
     VivosunResponseError,
 )
 from custom_components.vivosun_growhub.garden_topology import GardenTopology
@@ -263,7 +265,9 @@ def _patch_coordinator_deps(monkeypatch: MonkeyPatch, api: _ApiStub, aws_auth: _
     _MqttStub.connect_failures_remaining = 0
     _MqttStub.auth_failures_remaining = 0
     _MqttStub.instance_created_event = asyncio.Event()
-    monkeypatch.setattr("custom_components.vivosun_growhub.coordinator.VivosunApiClient", lambda _session: api)
+    monkeypatch.setattr(
+        "custom_components.vivosun_growhub.coordinator.VivosunApiClient", lambda _session, *, budget: api
+    )
     monkeypatch.setattr("custom_components.vivosun_growhub.coordinator.AwsAuthClient", lambda _session: aws_auth)
     monkeypatch.setattr("custom_components.vivosun_growhub.coordinator.MQTTClient", _MqttStub)
 
@@ -464,7 +468,7 @@ async def test_no_mqtt_stage_changes_are_refreshed_without_account_inventory(
     await _start_gardens(coordinator)
     try:
         api.plans[66080] = _seedling_garden_recipe(66080, active=True)
-        coordinator._garden_read_last_attempt[66080] = datetime.now(tz=UTC) - timedelta(minutes=2)
+        coordinator._garden_read_last_attempt[66080] = datetime.now(tz=UTC) - timedelta(minutes=15)
         before = api.calls.count("get_gardens")
         await coordinator._async_garden_tick(datetime.now(tz=UTC))
         await _wait_for_garden_stage(coordinator, 66080, "Seedling")
@@ -593,7 +597,7 @@ async def test_native_garden_entities_preserve_valid_reads_without_reviving_fail
         async def paused(tokens: AuthTokens, scene_id: int) -> GardenPlans:
             if scene_id == 66078:
                 entered.set()
-                await release.wait()
+            await release.wait()
             return await original(tokens, scene_id)
 
         api.get_garden_plans = paused  # type: ignore[method-assign]
@@ -1454,6 +1458,49 @@ async def test_garden_only_expired_auth_recovers_without_mqtt(
         await coordinator.async_shutdown()
 
 
+async def test_single_slots_restore_expired_login_before_retrying_reads(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    old = coordinator._tokens = api.tokens
+    renewed = replace(old, access_token="renewed")
+    budget = coordinator._budget
+    budget.configure(15)
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    for second in range(14):
+        now = second
+        with budget.request(login=False):
+            pass
+
+    async def login(email: str, password: str) -> AuthTokens:
+        with budget.request(login=True):
+            api.calls.append("login")
+            return renewed
+
+    async def read(tokens: AuthTokens) -> GardenInventory:
+        with budget.request(login=False):
+            if tokens is old:
+                api.calls.append("expired")
+                raise VivosunAuthError("expired")
+            return await api.get_gardens(tokens)
+
+    monkeypatch.setattr(api, "login", login)
+    try:
+        for second, expected in ((14, ["expired"]), (3600, ["expired", "login"])):
+            now = second
+            with pytest.raises(VivosunRateLimitError):
+                await coordinator._authenticated_read(read)
+            assert budget.remaining == 0
+            assert api.calls == expected
+        now = 3601
+        assert await coordinator._authenticated_read(read) == api.gardens
+        assert api.calls == ["expired", "login", "get_gardens"]
+        assert budget.remaining == 0
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_concurrent_garden_reads_share_authentication_recovery(
     hass: HomeAssistant, monkeypatch: MonkeyPatch,
 ) -> None:
@@ -1679,7 +1726,7 @@ async def test_thing_replacement_uses_new_shadow_and_preserves_second_route(
         assert mqtt.published[-1][0] == "$aws/things/new-thing/shadow/get"
         await mqtt.emit("topic/1/channel/app", b'{"inTemp":9999}')
         await mqtt.emit("$aws/things/thing-1/shadow/get/accepted", b'{"state":{"reported":{"connected":1}}}')
-        assert coordinator._sensor_states["device-1"]["inTemp"] == 2100
+        assert "device-1" not in coordinator._sensor_states
         assert coordinator._shadow_connection_state("device-1") is False
         await mqtt.emit("new/topic/channel/app", b'{"inTemp":2300}')
         assert coordinator._sensor_states["device-1"]["inTemp"] == 2300
@@ -1723,7 +1770,7 @@ async def test_periodic_discovery_runs_without_coordinator_entities_and_cancels_
     assert received == [()]
     old_calls = api.calls.count("get_gardens")
     now = datetime.now(tz=UTC)
-    next_tick = now + timedelta(minutes=11)
+    next_tick = now + timedelta(minutes=31)
 
     class Clock(datetime):
         @classmethod
@@ -1744,7 +1791,7 @@ async def test_periodic_discovery_runs_without_coordinator_entities_and_cancels_
     finally:
         await coordinator.async_shutdown()
     calls_after_unload = api.calls.count("get_gardens")
-    async_fire_time_changed(hass, next_tick + timedelta(minutes=11), fire_all=True)
+    async_fire_time_changed(hass, next_tick + timedelta(minutes=31), fire_all=True)
     await hass.async_block_till_done()
     assert api.calls.count("get_gardens") == calls_after_unload
 
@@ -2411,7 +2458,6 @@ async def test_mqtt_updates_keep_rest_poll_scheduled(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """Repeated fan updates must not postpone the 90-second REST refresh."""
     api = _ApiStub()
     api.point_log = {"inTemp": 2150}
     aws_auth = _AwsAuthStub()
@@ -2439,7 +2485,10 @@ async def test_mqtt_updates_keep_rest_poll_scheduled(
     assert len(notifications) == 3
     prior_polls = api.calls.count("get_point_log")
     await coordinator.async_refresh()
-    assert api.calls.count("get_point_log") == prior_polls + 2
+    assert api.calls.count("get_point_log") == prior_polls
+    with patch.object(hass.loop, "time", return_value=hass.loop.time() + 211):
+        await coordinator.async_refresh()
+    assert api.calls.count("get_point_log") == prior_polls + 1
 
     unsubscribe()
     await coordinator.async_shutdown()

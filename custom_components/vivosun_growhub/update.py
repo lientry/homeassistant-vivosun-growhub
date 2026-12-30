@@ -95,6 +95,12 @@ class VivosunFirmware(UpdateEntity):
             )
 
     async def _check(self, target: Firmware) -> None:
+        devices = self._coordinator.devices
+        position = next((i for i, d in enumerate(devices) if d.device_id == self._device_id), 0)
+        if position >= 2:
+            await asyncio.sleep((position - 1) * min(1800, 82800 / len(devices)))
+            if target is not self._coordinator.firmware_for(self._device_id):
+                return
         try:
             latest = await self._coordinator.async_firmware_offer(self._device_id, target.installed)
         except VivosunApiError:
