@@ -597,7 +597,7 @@ async def test_native_garden_entities_preserve_valid_reads_without_reviving_fail
         async def paused(tokens: AuthTokens, scene_id: int) -> GardenPlans:
             if scene_id == 66078:
                 entered.set()
-                await release.wait()
+            await release.wait()
             return await original(tokens, scene_id)
 
         api.get_garden_plans = paused  # type: ignore[method-assign]

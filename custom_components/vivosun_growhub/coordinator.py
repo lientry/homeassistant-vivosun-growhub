@@ -2035,9 +2035,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         started: dict[int, asyncio.Task[None]] = {}
         versions: dict[int, int] = {}
         gardens = self._oldest_gardens(inventory)
+        refreshing = False
         for scene_id in gardens if wait else gardens[:3]:
             if (read := self._garden_reads.get(scene_id)) and read.status == "current":
                 self._garden_reads[scene_id] = GardenPlanRead(read.plans, "refreshing")
+                refreshing = True
             prior = self._garden_read_tasks.get(scene_id)
             task = self._queue_garden_read(scene_id)
             if task is None:
@@ -2046,6 +2048,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             versions[scene_id] = self._garden_read_versions[scene_id]
             if prior is None or prior.done():
                 started[scene_id] = task
+        if refreshing:
+            self.async_update_listeners()
         if not wait:
             return
         try:
