@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
     from pytest import MonkeyPatch
 
+    from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
     from custom_components.vivosun_growhub.models import AuthTokens, DeviceInfo
 
 _VALUES = {"inTemp": 1961, "inHumi": 6004, "inVpd": 91, "outTemp": 1816, "outHumi": 6334,
@@ -459,5 +460,85 @@ async def test_denied_telemetry_does_not_prevent_control(hass: HomeAssistant, mo
         assert coordinator.is_mqtt_connected
         assert api.calls.count("get_point_log") == 2
         assert ("$aws/things/thing-1/shadow/update/rejected", 1) in _MqttStub.instances[0].subscribed_topics
+    finally:
+        await coordinator.async_shutdown()
+
+
+_ACCESSORIES = [
+    ("VSPLUGA22", "outlet", {"plug1": {"mode": 0, "lv": 0}, "coreTemp": 7599, "rssi": -50}, None),
+    ("VSHTW70", "heater", {"heat": {"mode": 0, "lv": 40, "state": 1}, "rssi": -62}, "heat.lv"),
+    ("VSHTW72", "heater", {"heat": {"mode": 0, "lv": 40, "state": 1}, "rssi": -53}, "heat.lv"),
+    ("VSHUMH05", "humidifier", {"hmdf": {"mode": 2, "lv": 40}, "coreTemp": 6632, "waterLv": 20000}, "hmdf.lv"),
+]
+
+
+async def _polled(coordinator: VivosunCoordinator, api: _GardenApiStub, device_id: str) -> bool:
+    polled: set[str] = set()
+    read = api.get_point_log
+
+    async def record(tokens: object, device: DeviceInfo, **window: int) -> object:
+        polled.add(device.device_id)
+        return await read(tokens, device, **window)
+
+    with patch.object(api, "get_point_log", record):
+        await coordinator._refresh_point_log()
+    return device_id in polled
+
+
+@pytest.mark.parametrize(("model", "kind", "extra", "output"), _ACCESSORIES)
+@pytest.mark.parametrize("primary", [True, False])
+async def test_accessory_live_readings_replace_polling(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch, model: str, kind: str, extra: dict[str, object],
+    output: str | None, primary: bool,
+) -> None:
+    api = _GardenApiStub()
+    index, number = (1, 1) if primary else (0, 2)
+    api.devices[index] = replace(api.devices[index], model=model, device_type=kind)
+    device = api.devices[index]
+    device_id, topic = device.device_id, f"topic/{number}/data-log/status"
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    await _start_gardens(coordinator)
+    try:
+        mqtt = _MqttStub.instances[0]
+        assert (topic, 1) in mqtt.subscribed_topics
+        assert coordinator._route_topic_to_device(topic) == device_id
+        stamp = int(datetime.now(UTC).timestamp()) - 10
+        frame = {"pTemp": 2091, "pHumi": 5443, "pVpd": 112, **extra}
+        assert await _polled(coordinator, api, device_id)
+        await mqtt.emit(topic, _frame(stamp, frame, device_id))
+        values = coordinator.data["sensors"][device_id]
+        assert (values["pTemp"], values["pHumi"], values["pVpd"]) == (2091, 5443, 112)
+        assert not await _polled(coordinator, api, device_id)
+        if output is not None:
+            assert values[output] == 40
+            channel = output.split(".")[0]
+            await mqtt.emit(topic, _frame(stamp - 1, {channel: {"lv": 90}}, device_id))
+            assert coordinator.data["sensors"][device_id][output] == 40
+            for offset, level in enumerate((101, True, "5", None), start=1):
+                await mqtt.emit(topic, _frame(stamp + offset, {channel: {"lv": level}}, device_id))
+                assert coordinator.data["sensors"][device_id][output] is None
+            assert await _polled(coordinator, api, device_id)
+            await mqtt.emit(topic, _frame(stamp + 5, {channel: {"lv": 0}}, device_id))
+            assert coordinator.data["sensors"][device_id][output] == 0
+        with patch("custom_components.vivosun_growhub.coordinator.datetime") as clock:
+            clock.now.return_value = datetime.fromtimestamp(stamp + 186, UTC)
+            if output is not None:
+                assert output not in coordinator._build_state_snapshot()["sensors"][device_id]
+            assert await _polled(coordinator, api, device_id)
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_accessory_without_a_probe_keeps_polling(hass: HomeAssistant, monkeypatch: MonkeyPatch) -> None:
+    api = _GardenApiStub()
+    api.devices[1] = replace(api.devices[1], model="VSPLUGA22", device_type="outlet")
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    await _start_gardens(coordinator)
+    try:
+        stamp = int(datetime.now(UTC).timestamp())
+        unplugged = {"pTemp": -6666, "pHumi": -6666, "pVpd": -6666}
+        await _MqttStub.instances[0].emit("topic/1/data-log/status", _frame(stamp, unplugged))
+        assert coordinator.data["sensors"]["device-1"]["pTemp"] is None
+        assert await _polled(coordinator, api, "device-1")
     finally:
         await coordinator.async_shutdown()
