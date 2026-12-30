@@ -28,6 +28,7 @@ from .exceptions import VivosunGrowhubError
 from .garden_topology import GardenTopology
 from .manual_preferences import MANUAL_CHANNELS, ManualPreferences
 from .models import RuntimeData
+from .token_store import TokenStore
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -185,6 +186,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         email=email_value,
         password=password_value,
         rest_limit=entry.options.get(OPTION_REST_LIMIT),
+        token_store=TokenStore(hass, entry.entry_id, email_value),
     )
 
     try:
@@ -227,3 +229,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.services.async_remove(DOMAIN, SERVICE_STOP_SUPPORT_CAPTURE)
         hass.data.pop(DOMAIN, None)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete saved tokens when the account is removed."""
+    await TokenStore(hass, entry.entry_id, str(entry.data.get(CONF_EMAIL, ""))).async_remove()

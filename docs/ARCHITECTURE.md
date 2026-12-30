@@ -14,7 +14,7 @@ The integration uses REST for account discovery and climate telemetry, and AWS I
 | `manual_preferences.py` | Persistent Home Assistant manual selections |
 | `support_capture.py`, `redaction.py` | Bounded opt-in evidence collection and privacy filtering |
 
-Bootstrap logs in through `/user/login`, discovers account devices through `/iot/device/getTotalList`, exchanges `/iot/user/awsIdentity` with Cognito, connects MQTT and requests initial shadows and telemetry.
+Bootstrap logs in through `/user/login`, discovers account devices through `/iot/device/getTotalList`, exchanges `/iot/user/awsIdentity` with Cognito, connects MQTT and requests initial shadows and telemetry. Login tokens are kept in private Home Assistant storage and tried first at the next start; if Vivosun rejects them, bootstrap logs in normally. Removing the config entry deletes them.
 
 One coordinator routes devices by their device ID, client ID and topic prefix. Device classification determines entity families, with exact model handling for A10, A22, VGrow, VSeed and other model-specific protocols. Controller identity does not establish which external accessories are physically attached.
 
