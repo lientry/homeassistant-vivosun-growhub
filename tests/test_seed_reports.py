@@ -100,6 +100,21 @@ async def test_stage_compares_observed_times_not_retained_floors(hass: HomeAssis
     assert reported_seed(coordinator, "device-1")["curParams"] == {"pumpEn": 0}
 
 
+async def test_repeated_stage_remembers_time_across_unstamped_reports(hass: HomeAssistant) -> None:
+    coordinator = _real_coordinator(hass)
+    initial = report(10, state=1, curParams={"pumpEn": 1})
+    initial["metadata"] = {"reported": {"seed": {
+        "state": {"timestamp": 100}, "curParams": {"pumpEn": {"timestamp": 100}},
+    }}}
+    await _receive_seed(coordinator, "get/accepted", initial)
+    await _receive_seed(coordinator, "update/accepted", report(11, state=1))
+    await _receive_seed(coordinator, "update/accepted", report(12, curParams={"pumpEn": 0}))
+    repeat = report(13, state=1)
+    repeat["metadata"] = {"reported": {"seed": {"state": {"timestamp": 100}}}}
+    await _receive_seed(coordinator, "get/accepted", repeat)
+    assert reported_seed(coordinator, "device-1")["curParams"] == {"pumpEn": 0}
+
+
 async def test_changed_shape_and_repeated_stage_boundary(hass: HomeAssistant) -> None:
     coordinator = _real_coordinator(hass)
     first = report(10, state=1, quickAct={"waterTime": 600}, curParams={"pumpEn": 1})

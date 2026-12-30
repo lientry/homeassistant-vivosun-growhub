@@ -64,12 +64,9 @@ class SeedReports(SparseReports):
             return not self._before_stage(stamp)
         if path != ("state",):
             return True
-        previous = self.stamps.get(path)
-        if self.values.get(path) == value and (
-            stamp.timestamp is None or (previous and previous.timestamp == stamp.timestamp)
-        ):
-            prior_time = self.stage.timestamp if self.stage else None
-            self.stage = ReportStamp(stamp.version, prior_time if stamp.timestamp is None else stamp.timestamp)
+        prior_time = self.stage.timestamp if self.stage else None
+        if self.values.get(path) == value and stamp.timestamp in (None, prior_time):
+            self.stage = ReportStamp(stamp.version, prior_time)
             return True
         self.stage = stamp
         for key in tuple(self.values):

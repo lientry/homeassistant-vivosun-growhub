@@ -341,6 +341,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._password = password
 
         self._tokens: AuthTokens | None = None
+        self._renewal_required = False
         self._auth_lock = asyncio.Lock()
         self._aws_identity: AwsIdentity | None = None
         self._aws_credentials: AwsCredentials | None = None
@@ -1833,6 +1834,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         """Run strict API -> AWS -> MQTT bootstrap order."""
         self._logger.info("Starting Vivosun coordinator bootstrap")
         self._tokens = await self._api.login(self._email, self._password)
+        self._renewal_required = False
         all_devices = await self._api.get_devices(self._tokens)
         self._all_devices = list(all_devices)
         self._capture_devices = list({device.client_id: device for device in self._api.capture_devices}.values())
@@ -3913,10 +3915,12 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if self._shutdown_event.is_set():
                 raise VivosunAuthError("Coordinator is shutting down")
             if self._tokens is expired or self._tokens is None:
+                self._renewal_required = True
                 tokens = await self._api.login(self._email, self._password)
                 if self._shutdown_event.is_set():
                     raise VivosunAuthError("Coordinator is shutting down")
                 self._tokens = tokens
+                self._renewal_required = False
             return self._tokens
 
     async def _authenticated_read(self, read: Callable[[AuthTokens], Awaitable[_ReadResult]]) -> _ReadResult:
@@ -3924,6 +3928,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         tokens = self._tokens
         if tokens is None:
             raise VivosunAuthError("Coordinator is not authenticated")
+        if self._renewal_required:
+            tokens = await self._renew_tokens(tokens)
         try:
             return await read(tokens)
         except VivosunAuthError:

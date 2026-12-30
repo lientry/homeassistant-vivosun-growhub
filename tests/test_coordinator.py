@@ -39,6 +39,7 @@ from custom_components.vivosun_growhub.diagnostics import async_get_config_entry
 from custom_components.vivosun_growhub.exceptions import (
     VivosunAuthError,
     VivosunConnectionError,
+    VivosunRateLimitError,
     VivosunResponseError,
 )
 from custom_components.vivosun_growhub.garden_topology import GardenTopology
@@ -1453,6 +1454,49 @@ async def test_garden_only_expired_auth_recovers_without_mqtt(
         assert api.calls.count("login") == 2
         assert coordinator.devices == [] and not coordinator.is_mqtt_connected
         assert aws.calls == []
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_single_slots_restore_expired_login_before_retrying_reads(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    old = coordinator._tokens = api.tokens
+    renewed = replace(old, access_token="renewed")
+    budget = coordinator._budget
+    budget.configure(15)
+    monkeypatch.setattr("custom_components.vivosun_growhub.budget.monotonic", lambda: now)
+    for second in range(14):
+        now = second
+        with budget.request(login=False):
+            pass
+
+    async def login(email: str, password: str) -> AuthTokens:
+        with budget.request(login=True):
+            api.calls.append("login")
+            return renewed
+
+    async def read(tokens: AuthTokens) -> GardenInventory:
+        with budget.request(login=False):
+            if tokens is old:
+                api.calls.append("expired")
+                raise VivosunAuthError("expired")
+            return await api.get_gardens(tokens)
+
+    monkeypatch.setattr(api, "login", login)
+    try:
+        for second, expected in ((14, ["expired"]), (3600, ["expired", "login"])):
+            now = second
+            with pytest.raises(VivosunRateLimitError):
+                await coordinator._authenticated_read(read)
+            assert budget.remaining == 0
+            assert api.calls == expected
+        now = 3601
+        assert await coordinator._authenticated_read(read) == api.gardens
+        assert api.calls == ["expired", "login", "get_gardens"]
+        assert budget.remaining == 0
     finally:
         await coordinator.async_shutdown()
 
