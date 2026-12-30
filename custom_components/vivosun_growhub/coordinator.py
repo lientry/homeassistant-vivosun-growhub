@@ -215,12 +215,15 @@ class _PointPoll:
 class _SampleTime:
     stamp: int
     source: Literal["live", "rest", "receipt"]
+    interrupted: bool = False
 
-    def supersedes(self, previous: _SampleTime | None) -> bool:
+    def supersedes(self, previous: _SampleTime | None, *, unchanged: bool = False) -> bool:
         if previous is None or previous.source == "receipt":
             return True
         if self.source == "receipt":
             return previous.stamp < self.stamp - _POINT_LOG_WINDOW_SECONDS
+        if self.stamp == previous.stamp:
+            return previous.interrupted and unchanged and self.source == previous.source
         return self.stamp > previous.stamp
 
 
@@ -1970,11 +1973,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         if tokens is None or self._shutdown_event.is_set():
             return
         now = datetime.now(tz=UTC)
-        if self._budget.retry_after:
-            self._stale_garden_reads()
-            return
         if (not force and self._inventory_last_attempt is not None
                 and now - self._inventory_last_attempt < _INVENTORY_REFRESH_INTERVAL):
+            return
+        if self._budget.retry_after:
+            self._stale_garden_reads()
             return
         self._inventory_last_attempt = now
         self._inventory_generation += 1
@@ -2242,6 +2245,14 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     interval = min(interval, max(_MIN_POINT_INTERVAL, stamp + ttl - end_time - 2 * _POLL_TICK))
         return interval
 
+    def _interrupt_sample(self, device_id: str, key: str) -> None:
+        times = self._sample_times.get(device_id, {})
+        previous = times.get(key)
+        if previous is not None and previous.source == "rest":
+            times[key] = _SampleTime(previous.stamp, "rest", interrupted=True)
+        elif previous is None or previous.source == "receipt":
+            self._sensor_states.get(device_id, {}).pop(key, None)
+
     async def _refresh_point_log(self, *, limit: int | None = None, scheduled: bool = False) -> None:
         if self._tokens is None:
             return
@@ -2319,17 +2330,21 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                             stamp = point_log.get("sample_time")
                             level = None
                         if stamp is None:
-                            readings.pop(output_key, None)
-                        elif (output := _SampleTime(stamp, "rest")).supersedes(times.get(output_key)):
+                            self._interrupt_sample(device.device_id, output_key)
+                        elif (output := _SampleTime(stamp, "rest")).supersedes(
+                            times.get(output_key), unchanged=readings.get(output_key) == level,
+                        ):
                             readings[output_key] = level
                             readings["output_time"] = stamp
                             times[output_key] = output
-                    if device.device_type == "vseed" and "sample_time" not in point_log:
-                        readings.update(values)
+                    if (device.device_type == "vseed" and "sample_time" not in point_log
+                            and all(value is None for value in values.values())):
+                        for key in values:
+                            self._interrupt_sample(device.device_id, key)
                         continue
                     incoming = _SampleTime(sampled, "rest" if "sample_time" in point_log else "receipt")
                     for key, value in values.items():
-                        if incoming.supersedes(times.get(key)):
+                        if incoming.supersedes(times.get(key), unchanged=readings.get(key) == value):
                             readings[key] = value
                             times[key] = incoming
             except VivosunRateLimitError:
@@ -2339,7 +2354,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                     if thb:
                         self._sensor_states.pop(device.device_id, None)
                     elif output_key := OUTPUT_KEYS.get(device.model_token):
-                        self._sensor_states.get(device.device_id, {}).pop(output_key, None)
+                        self._interrupt_sample(device.device_id, output_key)
                 self._logger.debug("Point log unavailable (%s)", _garden_read_failure_category(err))
         if attempted:
             self._next_point_poll = self.hass.loop.time() + max(_POLL_TICK, self._budget.poll_delay())
@@ -3669,7 +3684,7 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         now = int(datetime.now(tz=UTC).timestamp())
         for owner, times in self._sample_times.items():
             for key, measured in times.items():
-                if not now - _POINT_LOG_WINDOW_SECONDS <= measured.stamp <= now:
+                if measured.interrupted or not now - _POINT_LOG_WINDOW_SECONDS <= measured.stamp <= now:
                     sensors.get(owner, {}).pop(key, None)
         for device in self._devices:
             if device.model_token == MODEL_THB1:

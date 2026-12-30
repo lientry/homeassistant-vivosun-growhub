@@ -43,7 +43,11 @@ class SeedReports(SparseReports):
 
     def _merge(self, path: Path, value: object, meta: object, version: int | None, topic: str) -> None:
         if not path and isinstance(value, dict) and "state" in value:
-            value = {"state": value["state"], **value}
+            state_meta = meta.get("state") if isinstance(meta, dict) else None
+            self._merge(("state",), value["state"], state_meta, version, topic)
+            value = dict(value)
+            if value.pop("state") != self.values.get(("state",)):
+                value.pop("curParams", None)
         if (path and (bounds := _REPORT_RANGES.get(path[-1]))
                 and (type(value) is not int or not bounds[0] <= value <= bounds[1])):
             value = None
@@ -66,7 +70,6 @@ class SeedReports(SparseReports):
             return True
         prior_time = self.stage.timestamp if self.stage else None
         if self.values.get(path) == value and stamp.timestamp in (None, prior_time):
-            self.stage = ReportStamp(stamp.version, prior_time)
             return True
         self.stage = stamp
         for key in tuple(self.values):

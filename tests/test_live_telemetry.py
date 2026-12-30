@@ -139,6 +139,29 @@ async def test_rest_rotation_across_hour_boundary(
         await coordinator.async_shutdown()
 
 
+async def test_full_budget_preserves_garden_until_inventory_due(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    await _start_gardens(coordinator)
+    try:
+        assert coordinator.garden_plan_read(66078).status == "current"
+        coordinator._budget.configure(15)
+        for _ in range(coordinator._budget.remaining):
+            with coordinator._budget.request(login=False):
+                pass
+        api.calls.clear()
+        await coordinator._async_update_data()
+        assert coordinator.garden_plan_read(66078).status == "current"
+        coordinator._inventory_last_attempt = datetime.now(UTC) - timedelta(minutes=31)
+        await coordinator.async_refresh_inventory()
+        assert coordinator.garden_plan_read(66078).status == "stale"
+        assert not api.calls
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_noisy_plans_do_not_consume_fallback_capacity(hass: HomeAssistant, monkeypatch: MonkeyPatch) -> None:
     api = _GardenApiStub()
     coordinator, _ = _garden_coordinator(hass, monkeypatch, api)

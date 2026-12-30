@@ -38,6 +38,30 @@ def coordinator_for(hass: HomeAssistant, device: DeviceInfo) -> VivosunCoordinat
     return coordinator
 
 
+@pytest.mark.parametrize(("device", "key"), [
+    (SEED, "rTemp"), (replace(CONTROLLER, model="VSHTW72", device_type="heater"), "heat.lv"),
+])
+async def test_empty_poll_can_reconfirm_but_not_replace_same_sample(
+    hass: HomeAssistant, device: DeviceInfo, key: str,
+) -> None:
+    coordinator = coordinator_for(hass, device)
+    stamp = int(datetime.now(UTC).timestamp()) - 10
+    sample = {"sample_time": stamp, key: 25}
+    if key == "heat.lv":
+        sample["output_time"] = stamp
+    coordinator._api.get_point_log = AsyncMock(side_effect=[
+        sample, {}, {**sample, "sample_time": stamp - 1, "output_time": stamp - 1},
+        {**sample, key: 40}, sample, {**sample, key: 99},
+    ])
+    try:
+        for expected in (25, None, None, None, 25, 25):
+            await coordinator._refresh_point_log()
+            readings = coordinator._build_state_snapshot()["sensors"][device.device_id]
+            assert readings.get(key) == expected
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_rest_output_and_climate_order_independently(hass: HomeAssistant) -> None:
     heater = replace(CONTROLLER, model="VSHTW72", device_type="heater")
     coordinator = coordinator_for(hass, heater)

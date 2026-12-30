@@ -100,6 +100,15 @@ async def test_stage_compares_observed_times_not_retained_floors(hass: HomeAssis
     assert reported_seed(coordinator, "device-1")["curParams"] == {"pumpEn": 0}
 
 
+async def test_repeated_stage_preserves_unseen_settings_from_same_stage(hass: HomeAssistant) -> None:
+    coordinator = _real_coordinator(hass)
+    await _receive_seed(coordinator, "update/accepted", report(10, state=1))
+    await _receive_seed(coordinator, "update/accepted", report(12, state=1, curParams={"lgtLv": 50}))
+    await _receive_seed(coordinator, "get/accepted", report(11, curParams={"pumpEn": 1, "lgtLv": 75}))
+    await _receive_seed(coordinator, "get/accepted", report(11, state=2, curParams={"pumpDailyRuns": 3}))
+    assert reported_seed(coordinator, "device-1") == {"state": 1, "curParams": {"pumpEn": 1, "lgtLv": 50}}
+
+
 async def test_repeated_stage_remembers_time_across_unstamped_reports(hass: HomeAssistant) -> None:
     coordinator = _real_coordinator(hass)
     initial = report(10, state=1, curParams={"pumpEn": 1})
@@ -136,7 +145,7 @@ async def test_stage_boundary_and_explicit_clear(hass: HomeAssistant) -> None:
     coordinator = _real_coordinator(hass)
     await _receive_seed(coordinator, "get/accepted", report(11, state=1, curParams={"lgtLv": 63}))
     await _receive_seed(coordinator, "update/accepted", report(12, state=1))
-    await _receive_seed(coordinator, "get/accepted", report(11, curParams={"pumpEn": 1}))
+    await _receive_seed(coordinator, "get/accepted", report(10, curParams={"pumpEn": 1}))
     assert reported_seed(coordinator, "device-1")["curParams"] == {"lgtLv": 63}
     await _receive_seed(coordinator, "update/accepted", report(14, state=3))
     await _receive_seed(coordinator, "update/documents", {"current": report(13, state=1, curParams={"lgtEn": 1})})
