@@ -589,6 +589,25 @@ async def test_options_flow_no_longer_exposes_stale_temp_unit(
     assert in_temp.native_value == 25.0
 
 
+@pytest.mark.parametrize("cleared", [{}, {"rest_limit": ""}, {"rest_limit": None}])
+async def test_hourly_limit_applies_to_the_account(
+    hass: HomeAssistant, enable_custom_integrations: None, cleared: dict[str, object],
+) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    with patch.object(hass.config_entries, "async_reload", AsyncMock(return_value=True)):
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        with pytest.raises(InvalidData):
+            await hass.config_entries.options.async_configure(form["flow_id"], user_input={"rest_limit": 300})
+        await hass.config_entries.options.async_configure(form["flow_id"], user_input={"rest_limit": 30})
+        await hass.async_block_till_done()
+        assert entry.options["rest_limit"] == 30
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(form["flow_id"], user_input=cleared)
+        await hass.async_block_till_done()
+    assert "rest_limit" not in entry.options
+
+
 async def test_options_flow_enables_support_capture_and_triggers_reload(
     hass: HomeAssistant,
     enable_custom_integrations: None,

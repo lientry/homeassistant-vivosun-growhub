@@ -125,6 +125,7 @@ async def async_get_config_entry_diagnostics(
         "identifier_collisions": identifier_collisions,
         "coordinator": {
             "mqtt_connected": mqtt_connected,
+            "rest_budget": coordinator.rest_budget,
             "support_capture_enabled": bool(config_entry.options.get(OPTION_SUPPORT_CAPTURE_ENABLED, False)),
             "support_capture_active": coordinator.support_capture_active,
             "last_update_success": last_update_success,

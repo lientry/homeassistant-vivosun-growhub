@@ -10,6 +10,7 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import VivosunApiClient
+from .budget import account_budget
 from .camera_config import camera_ip_error, camera_ips_from_options
 from .const import (
     CONF_CAMERA_IP,
@@ -18,12 +19,15 @@ from .const import (
     CONF_HAS_CAMERA,
     CONF_PASSWORD,
     DOMAIN,
+    MAX_REST_LIMIT,
+    MIN_REST_LIMIT,
     OPTION_CFAN_OSCILLATION_CONTROLLERS,
     OPTION_REMEMBER_MANUAL_SETTINGS,
+    OPTION_REST_LIMIT,
     OPTION_SPECTRUM_CONTROLLERS,
     OPTION_SUPPORT_CAPTURE_ENABLED,
 )
-from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunResponseError
+from .exceptions import VivosunAuthError, VivosunConnectionError, VivosunRateLimitError, VivosunResponseError
 from .models import DeviceInfo
 
 if TYPE_CHECKING:
@@ -58,6 +62,8 @@ class VivosunGrowhubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # typ
                 unique_id, camera_devices = await self._async_validate_input(user_input)
             except VivosunAuthError:
                 errors["base"] = "invalid_auth"
+            except VivosunRateLimitError:
+                errors["base"] = "rate_limited"
             except VivosunConnectionError:
                 errors["base"] = "cannot_connect"
             except (VivosunResponseError, Exception):
@@ -137,9 +143,11 @@ class VivosunGrowhubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # typ
 
     async def _async_validate_input(self, user_input: dict[str, str]) -> tuple[str, list[DeviceInfo]]:
         """Validate credentials and return account user id plus discovered cameras."""
-        api = VivosunApiClient(async_get_clientsession(self.hass))
-        tokens = await api.login(user_input[CONF_EMAIL], user_input[CONF_PASSWORD])
-        devices = await api.get_devices(tokens)
+        budget = account_budget(self.hass, user_input[CONF_EMAIL])
+        api = VivosunApiClient(async_get_clientsession(self.hass), budget=budget)
+        with budget.bootstrap(2):
+            tokens = await api.login(user_input[CONF_EMAIL], user_input[CONF_PASSWORD])
+            devices = await api.get_devices(tokens)
         return tokens.user_id, [device for device in devices if device.device_type == "camera"]
 
     @staticmethod
@@ -186,6 +194,8 @@ class VivosunGrowhubOptionsFlow(config_entries.OptionsFlowWithReload):  # type: 
                 errors["base"] = "invalid_manual_setting"
             if not errors:
                 normalized_input = {**entry.options, **normalized_input}
+                if user_input.get(OPTION_REST_LIMIT) in (None, ""):
+                    normalized_input.pop(OPTION_REST_LIMIT, None)
                 if OPTION_SUPPORT_CAPTURE_ENABLED not in user_input or not user_input[OPTION_SUPPORT_CAPTURE_ENABLED]:
                     normalized_input.pop(OPTION_SUPPORT_CAPTURE_ENABLED, None)
                 if OPTION_SPECTRUM_CONTROLLERS in user_input and not user_input[OPTION_SPECTRUM_CONTROLLERS]:
@@ -207,6 +217,10 @@ class VivosunGrowhubOptionsFlow(config_entries.OptionsFlowWithReload):  # type: 
                 return self._finish_options(normalized_input)
 
         schema_fields: dict[vol.Marker, object] = {
+            vol.Optional(
+                OPTION_REST_LIMIT,
+                description={"suggested_value": entry.options.get(OPTION_REST_LIMIT)},
+            ): vol.Any(vol.All(vol.Coerce(int), vol.Range(min=MIN_REST_LIMIT, max=MAX_REST_LIMIT)), "", None),
             vol.Optional(
                 OPTION_SUPPORT_CAPTURE_ENABLED,
                 default=bool(entry.options.get(OPTION_SUPPORT_CAPTURE_ENABLED, False)),

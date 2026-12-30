@@ -243,7 +243,7 @@ async def test_a10_never_polls_point_log_even_with_scene(hass: HomeAssistant) ->
     ]
     coordinator = VivosunCoordinator(hass, cast("aiohttp.ClientSession", object()),
                                     email="offline@example.com", password="unused")
-    coordinator._devices = devices
+    coordinator._all_devices = coordinator._devices = devices
     coordinator._tokens = _valid_tokens()
     coordinator._api.get_point_log = AsyncMock(return_value={})
 

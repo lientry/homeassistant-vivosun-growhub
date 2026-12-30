@@ -681,11 +681,9 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
         if self._model == MODEL_THB1:
             device = self.coordinator.get_device(self._device_id)
             return device is not None and device.model_token == MODEL_THB1 and self.native_value is not None
-        description = self.entity_description
-        needs_sample = description.channel_key in S04_REPORTED_KEYS or description.quantity == "output_level"
-        if needs_sample and self.native_value is None:
+        if not is_entity_available(self.coordinator, self._device_id) and not self._live_filter():
             return False
-        return is_entity_available(self.coordinator, self._device_id)
+        return self.native_value is not None
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -703,10 +701,10 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
     @property
     def native_value(self) -> float | None:
         """Return current sensor value from the latest point-log sample."""
-        raw_value = self._raw_channel_value()
+        if self.entity_description.quantity == "vpd":
+            return self._vpd_reading()[0]
+        raw_value = self._raw_channel_value(self._live_filter())
         if raw_value is None:
-            if self.entity_description.quantity == "vpd":
-                return self._computed_vpd()
             return None
 
         if self.entity_description.quantity in ("signal_strength", "output_level"):
@@ -721,15 +719,25 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
     def extra_state_attributes(self) -> dict[str, str] | None:
         """Return extra attributes for non-standard quantities."""
         if self.entity_description.quantity == "vpd":
-            source = (
-                "reported" if self._raw_channel_value() is not None
-                else "computed" if self._computed_vpd() is not None
-                else "unavailable"
-            )
+            _, source = self._vpd_reading()
             return {"quantity": "vpd", "source": source}
         return None
 
-    def _raw_channel_value(self) -> int | None:
+    def _live_filter(self) -> set[str] | None:
+        connection = shadow_slice(self.coordinator, self._device_id, "connection")
+        if self._model != MODEL_THB1 and connection.get("connected") is False:
+            return self.coordinator.live_sensor_keys(self._device_id)
+        return None
+
+    def _vpd_reading(self) -> tuple[float | None, str]:
+        live = self._live_filter()
+        reported = self._raw_channel_value(live)
+        if reported is not None:
+            return reported / (self.entity_description.scale_factor or TEMP_SCALE_FACTOR), "reported"
+        computed = self._computed_vpd(live)
+        return computed, "computed" if computed is not None else "unavailable"
+
+    def _raw_channel_value(self, live: set[str] | None) -> int | None:
         description = self.entity_description
         if description.channel_key in S04_REPORTED_KEYS:
             sensors = shadow_slice(self.coordinator, self._device_id, "e42ap_reported")
@@ -740,6 +748,8 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
             if self._climate_source is not None else description.channel_key_lookup
         )
         for key in keys:
+            if live is not None and key not in live:
+                continue
             value = sensors.get(key)
             if isinstance(value, bool):
                 continue
@@ -747,7 +757,7 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
                 return value
         return None
 
-    def _computed_vpd(self) -> float | None:
+    def _computed_vpd(self, live: set[str] | None = None) -> float | None:
         """Compute air VPD in kPa from matching temperature/RH channels (FAO-56)."""
         if self.entity_description.key == "seed_vpd":
             return None
@@ -768,6 +778,8 @@ class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEn
                 or humidity == SENSOR_UNAVAILABLE_SENTINEL
                 or not 0 <= humidity <= 100 * TEMP_SCALE_FACTOR
             ):
+                continue
+            if live is not None and (temp_key not in live or humidity_key not in live):
                 continue
             temp_c = temp / TEMP_SCALE_FACTOR
             if temp_c <= -237.3:
