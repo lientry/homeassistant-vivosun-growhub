@@ -290,6 +290,36 @@ async def test_live_readings_do_not_reauthorize_controls_after_disconnect(
         await coordinator.async_shutdown()
 
 
+async def test_cached_vpd_does_not_mask_live_computation_after_disconnect(
+    hass: HomeAssistant, monkeypatch: MonkeyPatch,
+) -> None:
+    api = _GardenApiStub()
+    api.devices[1] = replace(api.devices[1], model="VSCTLE42A")
+    now = int(datetime.now(UTC).timestamp())
+    api.point_log = {"inVpd": 180, "inHumi": 5500, "sample_time": now - 60}
+    coordinator, _ = _garden_coordinator(hass, monkeypatch, api)
+    await _start_gardens(coordinator)
+    try:
+        mqtt = _MqttStub.instances[0]
+        desc = next(d for d in _ALL_SENSOR_DESCRIPTIONS if d.channel_key == "inVpd")
+        sensor = VivosunChannelSensorEntity(coordinator, None, desc, "device-1")
+        assert sensor.available and sensor.native_value == 1.8
+        await mqtt.emit("$aws/things/thing-1/shadow/update/accepted", b'{"state":{"reported":{"connected":0}}}')
+        topic = "topic/1/data-log/status"
+        await mqtt.emit(topic, _frame(now - 2, {"inTemp": 2500}))
+        assert not sensor.available and sensor.native_value is None
+        assert sensor.extra_state_attributes == {"quantity": "vpd", "source": "unavailable"}
+        await mqtt.emit(topic, _frame(now - 1, {"inHumi": 6000}))
+        assert sensor.available and sensor.native_value == 1.27
+        assert sensor.extra_state_attributes == {"quantity": "vpd", "source": "computed"}
+        await mqtt.emit(topic, _frame(now, {"inVpd": 0}))
+        assert sensor.available and sensor.native_value == 0.0
+        assert sensor.extra_state_attributes == {"quantity": "vpd", "source": "reported"}
+        assert not is_entity_available(coordinator, "device-1")
+    finally:
+        await coordinator.async_shutdown()
+
+
 async def test_live_clock_skew_does_not_extend_freshness_or_reverse_order(
     hass: HomeAssistant, monkeypatch: MonkeyPatch,
 ) -> None:
