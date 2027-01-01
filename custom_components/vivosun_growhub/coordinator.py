@@ -37,6 +37,7 @@ from .const import (
     MODE_MANUAL,
     SENSOR_UNAVAILABLE_SENTINEL,
     TOPIC_CHANNEL_APP,
+    TOPIC_CHANNEL_DEV,
     TOPIC_DATA_LOG,
     TOPIC_SHADOW_GET,
     TOPIC_SHADOW_GET_ACCEPTED,
@@ -67,7 +68,7 @@ from .garden_topology import GardenTopology, garden_membership
 from .gardens import GardenPlanRead
 from .h05 import H05Reports
 from .model_metadata import support_capture_model_metadata
-from .models import Firmware
+from .models import Firmware, FirmwareOffer
 from .mqtt_client import MQTTClient, MQTTConnectionError, MQTTError
 from .ports import A22_PORTS, E42AP_CONFIGURED_PORTS, build_manual_port_payload
 from .redaction import redact_identifier
@@ -81,11 +82,13 @@ from .shadow import (
     accepted_desired_light_level_timestamp,
     build_cfan_level_payload,
     build_dfan_level_payload,
+    build_firmware_install_payload,
     build_light_level_payload,
     clamp_light_level,
     extract_shadow_reported,
     parse_channel_sensor_payload,
     parse_data_log,
+    parse_firmware_progress,
     parse_reported_fragment,
     parse_shadow_document,
     reported_light_level_timestamp,
@@ -357,6 +360,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
         self._garden_inventory: GardenInventory | None = None
         self._garden_topology: GardenTopology | None = None
         self._firmware: dict[str, Firmware] = {}
+        self._firmware_progress: dict[str, int] = {}
+        # Devices with an install in progress; their progress topic is subscribed again after a reconnect.
+        self._firmware_installs: set[str] = set()
         self._garden_reads: dict[int, GardenPlanRead] = {}
         self._garden_read_limit = asyncio.Semaphore(3)
         self._garden_read_tasks: dict[int, asyncio.Task[None]] = {}
@@ -688,6 +694,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._camera_devices.clear()
             self._shadow_states.clear()
             self._firmware.clear()
+            self._firmware_progress.clear()
+            self._firmware_installs.clear()
             self._h05_reports.clear()
             self._heater_reports.clear()
             self._e42ap_reported.clear()
@@ -2218,6 +2226,8 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             fields.difference_update(key for key in tuple(fields) if key[0] == device_id)
         self._shadow_states.pop(device_id, None)
         self._firmware.pop(device_id, None)
+        self._firmware_progress.pop(device_id, None)
+        self._firmware_installs.discard(device_id)
         self._h05_reports.pop(device_id, None)
         self._heater_reports.pop(device_id, None)
         _discard_device_entries(self._e42ap_reported, device_id)
@@ -2381,6 +2391,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             self._channel_topic_to_device_id[TOPIC_CHANNEL_APP.format(topic_prefix=route.channel_prefix)] = (
                 device.device_id
             )
+            self._channel_topic_to_device_id[TOPIC_CHANNEL_DEV.format(topic_prefix=route.channel_prefix)] = (
+                device.device_id
+            )
             if device.device_type == "controller":
                 self._channel_topic_to_device_id[TOPIC_DATA_LOG.format(topic_prefix=route.channel_prefix)] = (
                     device.device_id
@@ -2446,6 +2459,9 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
 
         if mqtt_client is not self._mqtt_client or not mqtt_client.is_connected or self._shutdown_event.is_set():
             return
+        await self._resubscribe_firmware_progress(mqtt_client)
+        if mqtt_client is not self._mqtt_client or not mqtt_client.is_connected or self._shutdown_event.is_set():
+            return
         if self._support_capture.active:
             self._schedule_support_capture_initialization()
 
@@ -2455,6 +2471,18 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             if mqtt_client is not self._mqtt_client or not mqtt_client.is_connected:
                 return
             await self._async_request_shadow_refresh(device.device_id)
+
+    async def _resubscribe_firmware_progress(self, mqtt_client: MQTTClient) -> None:
+        """Keep receiving progress for installs that were running when the previous session dropped."""
+        for device_id in tuple(self._firmware_installs):
+            device = self.get_device(device_id)
+            route = device.mqtt_route if device is not None else None
+            if route is None:
+                continue
+            try:
+                await mqtt_client.subscribe([(TOPIC_CHANNEL_DEV.format(topic_prefix=route.channel_prefix), 1)])
+            except (MQTTError, TimeoutError):
+                self._logger.warning("Firmware progress subscription unavailable after reconnect")
 
     async def _subscribe_telemetry(self, mqtt_client: MQTTClient, route: MqttRoute) -> None:
         try:
@@ -2730,6 +2758,18 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                 self._merge_sensor_state(device_id, readings)
                 self._set_shadow_connection_state(device_id, True)
                 updated = True
+            # Firmware update progress: {topic_prefix}/channel/dev
+            elif topic.endswith("/channel/dev"):
+                progress = parse_firmware_progress(payload)
+                current = self._firmware_progress.get(device_id)
+                # Only while an install runs, so a late report can't show in the next attempt. Until it ends,
+                # a device error stays and progress only moves forward: a report can follow before the waiter
+                # runs, and QoS 1 may redeliver an older one.
+                if progress is not None and device_id in self._firmware_installs and (
+                    current is None or (current >= 0 and not 0 <= progress <= current)
+                ):
+                    self._firmware_progress[device_id] = progress
+                    updated = True
         except ShadowParseError:
             self._logger.debug(
                 "Ignoring malformed MQTT payload for topic %s",
@@ -3258,10 +3298,46 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
             return None
         return self._firmware.get(device_id)
 
-    async def async_firmware_offer(self, device_id: str, installed: str) -> str | None:
+    async def async_firmware_offer(self, device_id: str, installed: str) -> FirmwareOffer | None:
         return await self._authenticated_read(
-            lambda tokens: self._api.get_firmware_version(tokens, device_id, installed)
+            lambda tokens: self._api.get_firmware_offer(tokens, device_id, installed)
         )
+
+    def firmware_progress(self, device_id: str) -> int | None:
+        """Last reported download percentage (0-100), or a negative device error code."""
+        return self._firmware_progress.get(device_id)
+
+    async def async_install_firmware(self, device_id: str, installed: str, version: str, url: str) -> bool:
+        """Ask the device running `installed` to flash `url`; return whether its progress reports can be received."""
+        device = self.get_device(device_id)
+        mqtt_client = self._mqtt_client
+        if device is None or device.mqtt_route is None or mqtt_client is None or not mqtt_client.is_connected:
+            raise MQTTConnectionError("Cannot install firmware while MQTT is disconnected")
+        prefix = device.mqtt_route.channel_prefix
+        progress = True
+        try:
+            await mqtt_client.subscribe([(TOPIC_CHANNEL_DEV.format(topic_prefix=prefix), 1)])
+        except (MQTTError, TimeoutError):
+            self._logger.warning("Firmware progress subscription unavailable; waiting for the version report")
+            progress = False
+        if not mqtt_client.is_connected:
+            raise MQTTConnectionError("Cannot install firmware while MQTT is disconnected")
+        firmware = self._firmware.get(device_id)
+        if firmware is None or firmware.installed != installed:
+            # The device changed firmware while subscribing; the offer was for the previous version.
+            raise VivosunResponseError("The installed firmware changed; check for updates again")
+        self._firmware_progress.pop(device_id, None)
+        self._firmware_installs.add(device_id)
+        command = build_firmware_install_payload(version, url)
+        await mqtt_client.publish(
+            TOPIC_CHANNEL_APP.format(topic_prefix=prefix), json.dumps(command, separators=(",", ":")).encode(), qos=1,
+        )
+        return progress
+
+    def end_firmware_install(self, device_id: str) -> None:
+        """Forget an install's progress once Home Assistant stops tracking it."""
+        self._firmware_installs.discard(device_id)
+        self._firmware_progress.pop(device_id, None)
 
     def _record_firmware(self, device: DeviceInfo, version: int, firmware: object) -> None:
         if not is_firmware_version(firmware):
